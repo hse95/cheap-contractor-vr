@@ -155,7 +155,7 @@ export class Input {
   drawRays() {
     for (const c of this.xr) {
       if (!c.line.visible) continue;
-      const d = clamp(c.ptr.hitDist || 3, 0.05, 60);
+      const d = clamp(c.ptr.hitDist || 3, 0.05, 110);
       c.line.scale.z = d;
       c.dot.position.set(0, 0, -d);
       c.dot.scale.setScalar(Math.max(0.006, d * 0.007) * (c.ptr.pressed ? 1.5 : 1));

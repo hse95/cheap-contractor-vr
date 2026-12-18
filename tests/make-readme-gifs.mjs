@@ -15,6 +15,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DOCS = path.join(ROOT, 'docs');
 fs.mkdirSync(DOCS, { recursive: true });
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ccvr-gif-'));
+import { GRID } from '../js/config.js';
+
 const W = 720, H = 405, FPS = 10;
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };
 const server = http.createServer((req, res) => {
@@ -25,14 +27,14 @@ const server = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': MIME[path.extname(f)] || 'application/octet-stream' });
   fs.createReadStream(f).pipe(res);
 });
-await new Promise(r => server.listen(8791, r));
+await new Promise(r => server.listen(8793, r));
 
 const browser = await chromium.launch({
   headless: true, executablePath: process.env.CHROME || undefined,
   args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl', '--disable-background-networking'],
 });
 const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
-await page.goto('http://localhost:8791/?manual=1');
+await page.goto('http://localhost:8793/?manual=1');
 await page.waitForFunction(() => window.__game && window.__game.state === 'title');
 await page.evaluate(() => { try { localStorage.clear(); } catch (e) {} });
 await page.reload();
@@ -58,7 +60,7 @@ const end = name => {
 };
 const screenOf = (x, y) => page.evaluate(([x, y]) => { const I = __game.internals; const v = new I.camera.position.constructor(x, y, 2.3); v.project(I.camera); return { x: (v.x + 1) / 2 * innerWidth, y: (1 - v.y) / 2 * innerHeight }; }, [x, y]);
 const drag = async (m) => {
-  const a = await screenOf(m[0] * 2, m[1] * 2), b = await screenOf(m[2] * 2, m[3] * 2);
+  const a = await screenOf(m[0] * GRID, m[1] * GRID), b = await screenOf(m[2] * GRID, m[3] * GRID);
   await page.mouse.move(a.x, a.y); await step(0.08); await frame();
   await page.mouse.down(); await step(0.08); await frame();
   await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2); await step(0.08); await frame();
@@ -81,29 +83,41 @@ await page.evaluate(() => __game.load('strong'));
 await play(1.7);
 await frame(4);
 await page.evaluate(() => __game.tryIt());
-await play(2.2);
-await frame(10);
+await play(2.3);
+await frame(8);
 end('build');
 
-// ---------- 2. drive: cockpit, then cinematic camera, success ----------
+// ---------- 2. bracing: seen from the driver's seat, stage by stage ----------
+const game = fn => page.evaluate(fn);
+for (let k = 0; k < 200 && !(await game(() => __game.info.view === 'cockpit')); k++) await step(0.05);
+await step(0.7);
+begin('bracing');
+await until(i => i.state === 'drive', 1, 120);
+await play(0.8);
+await frame(8);
+end('bracing');
+
+// ---------- 3. drive: cockpit, then cinematic camera, success ----------
 await page.evaluate(() => __game.autopilot(true));
-await step(2.2);
+await step(1.4);
+const gap = await game(() => __game.internals.game.level.gap);
 begin('drive');
-await until(i => i.truckX > 6, 1.6);
+await until(i => i.truckX > gap * 0.4, 1.6);
 await page.evaluate(() => __game.setCam('cinematic'));
-await until(i => i.panel, 1.6);
+await until(i => i.panel, 1.8);
 await play(1.2);
 await frame(12);
 end('drive');
 await page.evaluate(() => __game.setCam('cockpit'));
 
-// ---------- 3. fail: sag, break, nose-first fall, splash, third person ----------
+// ---------- 4. fail: sag, break, nose-first fall, splash, third person ----------
 await page.evaluate(() => { __game.start(0); });
 await step(1.0);
 await page.evaluate(() => { __game.load('weak'); });
 await step(1.2);
 await page.evaluate(() => { __game.autopilot(true); __game.tryIt(); });
-await step(4.3);
+for (let k = 0; k < 300 && (await info()).state !== 'drive'; k++) await step(0.05);
+await step(2.4);
 begin('fail');
 await until(i => i.broken > 0, 1.5);
 await until(i => i.panel, 1.0);

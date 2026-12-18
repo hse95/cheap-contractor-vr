@@ -1,17 +1,17 @@
 // Cheap Contractor VR - game flow: title -> build -> drive -> result.
 // Runs in WebXR (Quest 3 browser) and on desktop with mouse + keyboard.
 import * as THREE from 'three';
-import { LEVELS, PAL, CSS, GRID, DECK_W, WATER_Y, MAT, FAIL_LINES, WIN_LINES, VERSION } from './config.js';
+import { LEVELS, PAL, CSS, GRID, K, GRID_MAX_J, DECK_W, WATER_Y, MAT, FAIL_LINES, WIN_LINES, VERSION } from './config.js';
 import { TrussSim, START_X } from './physics.js';
 import { World } from './world.js';
-import { BridgeView } from './bridge3d.js';
+import { BridgeView, braceModel, drawBraces, braceGrow, braceFresh, BRACE_T } from './bridge3d.js';
 import { Builder } from './builder.js';
 import { Truck } from './truck.js';
 import { Input } from './input.js';
 import { UI, Panel, Button, text, ICONS } from './ui.js';
 import { AudioSys } from './audio.js';
 import { Particles, Ripples, ScreenFx } from './effects.js';
-import { Tweens, clamp, damp, money, stressColor, easeInOut, roundRect } from './util.js';
+import { Tweens, TextPlane, FONT, clamp, damp, money, stressColor, easeInOut, roundRect } from './util.js';
 import { strongDesign, weakDesign } from './designs.js';
 import { runSelfTest } from './testhook.js';
 
@@ -74,6 +74,7 @@ const game = {
   extrude: 0, time: 0, stateT: 0, sunkT: 0, holdBack: 0, revT: 0,
   success: false, panelShown: false, failCam: new THREE.Vector3(), wreckX: 0, strut: [], frame: 0,
   scrapeT: 0, creakT: 0, smokeT: 0, dustT: 0, lastCost: 0, churnT: 0, failLookX: 0, failLookY: 0, xrLocal: false,
+  brace: null, braceT: 99, braceStage: 0, braceRun: false,
 };
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
 const _q1 = new THREE.Quaternion(), _e1 = new THREE.Euler(), _c1 = new THREE.Color(), _m4 = new THREE.Matrix4();
@@ -127,8 +128,7 @@ function placeXR() {
   if (!presenting()) return;
   if (game.view === 'platform') {
     player.place(world.platform, 0, 'floor');
-    // keep the tool console about 35 degrees below eye level, standing or seated
-    toolbar.position.y = clamp(camera.position.y - 0.8, 0.3, 1.0);
+    placeToolbar();
   }
   else if (game.view === 'cockpit') { game.truck.group.updateMatrixWorld(true); seatWorld(cam.seat); cam.seatInit = true; player.place(cam.seat, truckYaw(), 'head'); }
   else {
@@ -216,6 +216,45 @@ toolbar.addButton(new Button({ w: 0.17, h: 0.15, label: 'Clear', size: 0.036, bg
 toolbar.addButton(new Button({ w: 0.17, h: 0.15, label: 'Menu', size: 0.036, bg: CSS.navy, fg: CSS.cream, onClick: () => gotoTitle() }), 0.37, by);
 const musicBtn = toolbar.addButton(new Button({ w: 0.17, h: 0.15, label: 'Music', sub: 'On', size: 0.036, bg: CSS.navy, fg: CSS.cream, onClick: () => toggleMusic() }), 0.55, by);
 const tryBtn = toolbar.addButton(new Button({ w: 0.34, h: 0.17, label: 'Try it', size: 0.058, bg: CSS.terracotta, fg: CSS.cream, icon: ICONS.play, onClick: () => tryIt() }), 0.83, by);
+// Grab bar under the console: hold the trigger (or the mouse button) on it and drag to put the
+// console anywhere. It stays at the distance it was grabbed at and always turns to face you.
+// The thumbstick of the grabbing hand pulls it closer or pushes it away. The home button puts it back.
+// (under the console in VR, like a window grab bar; above it on a flat screen, where the console
+// sits at the bottom edge of the view)
+const TB_HANDLE = 0.224;
+let tbHandleY = TB_HANDLE;
+const tbKey = () => (presenting() ? 'toolbar.vr' : 'toolbar.desk');
+const grabBtn = toolbar.addButton(new Button({ w: 0.62, h: 0.064, label: '', bg: 'rgba(244,241,222,0.95)', fg: CSS.navy, size: 0.05, icon: ICONS.grip, drag: true }), 0, TB_HANDLE);
+const homeBtn = toolbar.addButton(new Button({ w: 0.1, h: 0.064, label: '', bg: CSS.navy, fg: CSS.cream, size: 0.05, icon: ICONS.home, onClick: () => { store.set(tbKey(), null); placeToolbar(); } }), 0.4, TB_HANDLE);
+homeBtn.mesh.visible = false;
+grabBtn.onDrag = (p, g) => {
+  const c = input.xr.find(c => c.ptr === p);
+  if (c && Math.abs(c.stickY) > 0.25) g.dist = clamp(g.dist * (1 + c.stickY * 0.03), 0.35, 8);
+  _v1.copy(p.origin).addScaledVector(p.dir, g.dist);             // where the grab bar goes
+  camera.getWorldPosition(_v2);
+  toolbar.quaternion.setFromRotationMatrix(_m4.lookAt(_v2, _v1, Y));   // face the player
+  _v3.set(0, -tbHandleY * toolbar.scale.y, 0).applyQuaternion(toolbar.quaternion);
+  toolbar.position.copy(_v1).add(_v3);
+};
+grabBtn.onDragEnd = () => {
+  const p = world.platform, t = toolbar;
+  store.set(tbKey(), { p: [t.position.x - p.x, t.position.y, t.position.z - p.z], q: t.quaternion.toArray() });
+  homeBtn.mesh.visible = true;
+};
+// Default place: in front of the platform, below eye level. A saved place (per display type) wins.
+function placeToolbar() {
+  tbHandleY = presenting() ? -TB_HANDLE : TB_HANDLE;
+  grabBtn.mesh.position.y = homeBtn.mesh.position.y = tbHandleY;
+  const p = world.platform, c = store.get(tbKey(), null);
+  const ok = c && Array.isArray(c.p) && Array.isArray(c.q) && c.p.concat(c.q).every(Number.isFinite) && Math.hypot(c.p[0], c.p[2]) < 12 && Math.abs(c.p[1]) < 8;
+  if (ok) { toolbar.position.set(p.x + c.p[0], c.p[1], p.z + c.p[2]); toolbar.quaternion.fromArray(c.q).normalize(); }
+  else {
+    // about 35 degrees below eye level, standing or seated
+    toolbar.position.set(p.x, presenting() ? clamp(camera.position.y - 0.8, 0.3, 1.0) : 0.8, p.z - 1.15);
+    toolbar.rotation.set(-0.61, 0, 0);
+  }
+  homeBtn.mesh.visible = !!ok;
+}
 toolbar.rotation.x = -0.61;
 toolbar.visible = false;
 scene.add(toolbar);
@@ -315,15 +354,17 @@ function setLevel(i) {
   scene.add(game.truck.group);
   game.sim = null; game.psi = 0; game.z = 0;
   poseTruck();
+  game.truckTop = new THREE.Box3().setFromObject(game.truck.group).max.y;      // overall height (the truck stands on y = 0 here)
   const p = world.platform;
   titlePanel.position.set(p.x, 1.72, p.z - 2.4);
-  toolbar.position.set(p.x, 0.8, p.z - 1.15);
+  placeToolbar();
   refreshToolbar();
   placeXR();
 }
 
 function clearRun() {
   tweens.clear();
+  stageBoard.mesh.visible = false; game.braceT = 99; game.braceRun = false;
   game.sim = null; game.psi = 0; game.z = 0; game.steer = 0; game.throttle = 0;
   game.panelShown = false; resultPanel.hide(); fx.snapFade(fx.fadeNow); fx.setFade(0, 0.4);
   audio.setEngine(0, 0, false);
@@ -356,6 +397,61 @@ function startBuild(i) {
   setHint('build');
 }
 
+// ---------- 2D -> 3D caption ----------
+// A board above the bridge says what is being added while the flat drawing becomes a 3D bridge.
+const stageBoard = new TextPlane(14, 2.5, (ctx, W, H, d) => {
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(43,45,66,0.9)'; roundRect(ctx, 0, 0, W, H, H * 0.16); ctx.fill();
+  ctx.fillStyle = CSS.sand; ctx.font = `800 ${H * 0.2}px ${FONT}`;
+  ctx.fillText(`FROM 2D TO 3D   ${d.step} / ${d.of}`, W / 2, H * 0.22);
+  ctx.fillStyle = CSS.cream; ctx.font = `800 ${H * 0.25}px ${FONT}`;
+  ctx.fillText(d.title, W / 2, H * 0.52);
+  ctx.fillStyle = CSS.muted; ctx.font = `600 ${H * 0.15}px ${FONT}`;
+  ctx.fillText(d.sub, W / 2, H * 0.81);
+}, 110);
+stageBoard.mesh.renderOrder = 9; stageBoard.mesh.visible = false;
+scene.add(stageBoard.mesh);
+function stageCaption(stage) {
+  const m = game.brace || builder.braceCache().model;
+  const of = m.overhead ? 4 : 2;            // a bridge with nothing above the road has no overhead stages
+  const S = [
+    ['Two trusses', `Your drawing is copied ${DECK_W} m apart and the road goes between the two.`],
+    ['Floor beams and bottom lateral bracing', m.below ? 'Cross beams under the deck, X bracing and cross frames below it.' : 'Cross beams under every deck joint, with X bracing between them.'],
+    ['Top struts and top lateral bracing', 'Cross beams and X bracing tie the two top chords together.'],
+    ['Portal and sway bracing', 'Knee braces under the top struts keep the trusses upright.'],
+  ];
+  const [title, sub] = S[stage];
+  if (stage === 0) {
+    // seen from the platform: above the drawing
+    const g = game.level.gap, s = clamp(g / 15, 2.2, 4.2);
+    stageBoard.mesh.scale.setScalar(s);
+    stageBoard.mesh.position.set(g / 2, (GRID_MAX_J + 0.6) * GRID + 0.2 * s, DECK_W / 2);
+    stageBoard.mesh.rotation.set(0, 0, 0);
+  } else {
+    // seen from the driver's seat: over the bridge entrance, facing the truck
+    stageBoard.mesh.scale.setScalar(0.5);
+    stageBoard.mesh.position.set(1.2, GRID + 1.2, 0);
+    stageBoard.mesh.rotation.set(0, -Math.PI / 2, 0);
+  }
+  stageBoard.set(stage + title + sub + of, { step: stage + 1, of, title, sub });
+  if (game.truck) {
+    const short = [['Two trusses', 'with the road between them'], ['Floor beams', 'and bracing under the deck'], ['Top struts', 'and top lateral bracing'], ['Knee braces', 'portal and sway bracing']][stage];
+    game.truck.setDisplay({ title: `FROM 2D TO 3D  ·  ${stage + 1} / ${of}`, line1: short[0], line2: short[1], hint: stage ? 'Press the gas to skip' : '' });
+  }
+  stageBoard.mesh.visible = true;
+  game.braceStage = stage;
+  if (!presenting()) hud.hint.textContent = `From 2D to 3D (${stage + 1} / ${of})\n${title}` + (stage ? '\nW: skip' : '');
+}
+
+// End of the 2D -> 3D sequence: hand the truck to the player. Also called early when the player
+// presses the gas during the bracing show (no need to watch it every time).
+function startDriving() {
+  if (game.state !== 'launch' || !game.sim) return;
+  game.braceRun = false; game.braceT = 99;
+  game.state = 'drive'; game.stateT = 0; setHint('drive');
+  tweens.after(1.6, () => { stageBoard.mesh.visible = false; });
+}
+
 function tryIt() {
   if (game.state !== 'build') return;
   if (!builder.members.some(m => m.type === 'road')) { audio.error(); builder.say('Draw at least one road member first'); return; }
@@ -366,10 +462,15 @@ function tryIt() {
   audio.whoosh();
   input.pulseAll(0.4, 120);
   setHint('');
-  tweens.add(1.25, k => { game.extrude = k; }, () => {
+  game.brace = null; stageCaption(0);
+  tweens.add(1.9, k => { game.extrude = Math.min(1, k * 1.5); }, () => {
     newSim();
-    tweens.after(0.9, () => {
-      setView('cockpit', 1.6, () => { game.state = 'drive'; game.stateT = 0; setHint('drive'); });
+    game.braceT = -1;                      // nothing yet: the bracing goes in once the player sits in the truck
+    setView('cockpit', 1.6, () => {
+      stageBoard.mesh.visible = false;
+      tweens.after(presenting() ? 0.5 : 1.7, () => { game.braceT = 0; game.braceRun = true; });
+      // the player watches from the driver's seat as the bracing goes in, stage by stage, then drives
+      tweens.after((presenting() ? 0.5 : 1.7) + (game.brace.overhead ? BRACE_T[4] + 0.9 : BRACE_T[2] + 0.9), startDriving);
     });
   });
 }
@@ -381,8 +482,8 @@ function newSim() {
   sim.nOrig = sim.nodes.length;
   const hasRoad = new Set();
   for (const m of sim.members) if (m.type === 'road') { hasRoad.add(m.a); hasRoad.add(m.b); }
-  game.strut = sim.nodes.map((n, i) => hasRoad.has(i) || n.gj < 0 || n.gj >= 2);
-  game.strutDy = sim.nodes.map((n, i) => (hasRoad.has(i) ? -0.28 : 0));
+  game.brace = braceModel(sim.nodes, sim.members);
+  game.braceT = 99; game.braceRun = false;
   game.usedNode = sim.nodes.map(() => false);
   for (const m of sim.members) { game.usedNode[m.a] = true; game.usedNode[m.b] = true; }
   game.psi = 0; game.z = 0; game.steer = 0; game.throttle = 0;
@@ -630,8 +731,11 @@ function drawSim() {
   for (let i = 0; i < sim.nOrig; i++) {
     const n = nodes[i];
     if (!game.usedNode[i]) continue;
-    view.joint(n.x, n.y, n.fixed ? anchorColor : jointColor, 1, game.strut[i], game.strutDy[i]);
+    const z = game.brace.zone[i];
+    const bs = z === 2 ? 2 : 1;
+    view.joint(n.x, n.y, n.fixed ? anchorColor : jointColor, 1, z > 0 && z < 4, z === 1 ? -0.28 : 0, z ? braceGrow(bs, game.braceT, n.x, game.level.gap) : 0, z ? braceFresh(bs, game.braceT, n.x, game.level.gap) : 0);
   }
+  if (game.extrude > 0.999) drawBraces(view, game.brace, nodes, sim.members, game.braceT, game.level.gap);
   view.end();
 }
 
@@ -765,6 +869,13 @@ function update(dt) {
 
   if (game.sim) {
     if (game.state === 'launch') {
+      if (game.braceRun) {
+        game.braceT += dt;
+        const stage = game.braceT < BRACE_T[2] || !game.brace.overhead ? 1 : game.braceT < BRACE_T[3] ? 2 : 3;
+        if (stage !== game.braceStage) { stageCaption(stage); audio.joint(); input.pulseAll(0.25, 40); }
+        // skip: the player presses the gas, or the bridge is already coming down under its own weight
+        if ((game.braceT > 0.5 && input.drive().gas > 0.6) || game.sim.brokenCount > 0) { if (game.sim.brokenCount) stageBoard.mesh.visible = false; startDriving(); }
+      }
       game.sim.advance(dt, { drive: 0, brake: 1 });
       for (const ev of game.sim.events) bridgeEvent(ev);      // a bridge can already fail under its own weight
       game.sim.events.length = 0; poseTruck();
@@ -861,6 +972,7 @@ renderer.xr.addEventListener('sessionend', () => {
   camera.fov = 68; camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
   fx.snapFade(0);
+  placeToolbar();
   if (game.state === 'build') builder.baseHint = 'Drag from a joint to a grid point.  Right-click deletes.';
 });
 if (navigator.xr && navigator.xr.isSessionSupported) {
@@ -881,7 +993,8 @@ const api = window.__game = {
       members: builder.members.length, truckX: tr ? tr.wheels[1].x : START_X, truckY: tr ? tr.wheels[1].y : 0.55,
       speed: tr ? tr.speed : 0, maxStress: s ? s.maxRatio : 0, stressNow: s ? s.maxRatioNow : 0, broken: s ? s.brokenCount : 0,
       inWater: tr ? tr.inWater : false, finished: tr ? tr.finished : false, success: game.success,
-      panel: game.panelShown, time: game.time, xr: presenting(), drawCalls: renderer.info.render.calls, tris: renderer.info.render.triangles,
+      panel: game.panelShown, time: game.time, xr: presenting(), truckTop: game.truckTop,
+      get truckTopNow() { return new THREE.Box3().setFromObject(game.truck.group).max.y; }, drawCalls: renderer.info.render.calls, tris: renderer.info.render.triangles,
     };
   },
   step(seconds, dt = 1 / 60) { const n = Math.round(seconds / dt); for (let i = 0; i < n; i++) update(dt); },
@@ -891,7 +1004,7 @@ const api = window.__game = {
   autopilot(on) { game.autopilot = on; },
   designs: { strong: strongDesign, weak: weakDesign },
   setCam(mode) { if (game.camMode !== mode) toggleCam(); },
-  internals: { game, builder, input, renderer, scene, camera, rig, world, player, cam, ui, titlePanel, toolbar, resultPanel, audio, fx },
+  internals: { game, builder, view, input, renderer, scene, camera, rig, world, player, cam, ui, titlePanel, toolbar, resultPanel, audio, fx },
 };
 
 // ---------- boot ----------

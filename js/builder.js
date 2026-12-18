@@ -1,7 +1,8 @@
 // Build mode: draw the truss on a full-scale vertical grid that floats over the river.
 // Joints snap to the grid; members connect joints; every member costs money.
 import * as THREE from 'three';
-import { GRID, MAX_LEN, DECK_W, MAT, PAL, CSS, GRID_MARGIN_X, GRID_MIN_J, GRID_MAX_J, memberCost } from './config.js';
+import { braceModel, drawBraces } from './bridge3d.js';
+import { GRID, K, MAX_LEN, DECK_W, MAT, PAL, CSS, GRID_MARGIN_X, GRID_MIN_J, GRID_MAX_J, memberCost } from './config.js';
 import { TextPlane, FONT, money, easeOutBack, clamp, roundRect } from './util.js';
 
 const key = (i, j) => i + ',' + j;
@@ -35,17 +36,17 @@ export class Builder {
     // grid plane (shader-drawn dots and lines, antialiased with derivatives)
     this.gridMat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
-      uniforms: { grid: { value: GRID }, gap: { value: 16 }, bounds: { value: new THREE.Vector4() }, alpha: { value: 1 }, color: { value: new THREE.Color(0xffffff) } },
+      uniforms: { grid: { value: GRID }, dotR: { value: 0.11 * K }, gap: { value: 16 }, bounds: { value: new THREE.Vector4() }, alpha: { value: 1 }, color: { value: new THREE.Color(0xffffff) } },
       vertexShader: 'varying vec2 vP; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vP = w.xy; gl_Position = projectionMatrix * viewMatrix * w; }',
       fragmentShader: `
-        varying vec2 vP; uniform float grid, gap, alpha; uniform vec4 bounds; uniform vec3 color;
+        varying vec2 vP; uniform float grid, gap, alpha, dotR; uniform vec4 bounds; uniform vec3 color;
         void main(){
           vec2 g = vP / grid;
           vec2 f = abs(fract(g - 0.5) - 0.5);
           vec2 fw = fwidth(g);
           float line = 1.0 - smoothstep(0.0, 1.6, min(f.x / fw.x, f.y / fw.y));
           float d = length(f * grid);
-          float dotm = 1.0 - smoothstep(0.11, 0.11 + fwidth(d) * 1.5, d);
+          float dotm = 1.0 - smoothstep(dotR, dotR + fwidth(d) * 1.5, d);
           float solid = (vP.y < 0.3 && (vP.x < -0.3 || vP.x > gap + 0.3)) ? 1.0 : 0.0;
           float ex = smoothstep(0.0, 1.2, min(vP.x - bounds.x, bounds.z - vP.x));
           float ey = smoothstep(0.0, 1.2, min(vP.y - bounds.y, bounds.w - vP.y));
@@ -58,7 +59,7 @@ export class Builder {
     this.gridMesh.renderOrder = 3;
     this.group.add(this.gridMesh);
 
-    const ring = new THREE.RingGeometry(0.36, 0.5, 28);
+    const ring = new THREE.RingGeometry(0.36 * K, 0.5 * K, 28);
     this.anchorRings = [];
     for (let i = 0; i < 6; i++) {
       const m = new THREE.Mesh(ring, new THREE.MeshBasicMaterial({ color: PAL.terracotta, transparent: true, opacity: 0.95, depthWrite: false, fog: false, side: THREE.DoubleSide }));
@@ -66,14 +67,14 @@ export class Builder {
     }
     this.hoverRings = [];
     for (let i = 0; i < 3; i++) {
-      const m = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.42, 28), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthWrite: false, fog: false, side: THREE.DoubleSide }));
+      const m = new THREE.Mesh(new THREE.RingGeometry(0.3 * K, 0.42 * K, 28), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthWrite: false, fog: false, side: THREE.DoubleSide }));
       m.renderOrder = 6; m.visible = false; this.group.add(m); this.hoverRings.push(m);
     }
     this.ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6, depthWrite: false, fog: false }));
     this.ghost.renderOrder = 6; this.ghost.visible = false;
     this.group.add(this.ghost);
 
-    this.label = new TextPlane(3.4, 0.8, (ctx, W, H, d) => {
+    this.label = new TextPlane(3.4 * K, 0.8 * K, (ctx, W, H, d) => {
       ctx.fillStyle = d.bad ? 'rgba(229,72,77,0.95)' : 'rgba(43,45,66,0.92)';
       roundRect(ctx, 4, 4, W - 8, H - 8, H * 0.3); ctx.fill();
       ctx.fillStyle = CSS.cream; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -114,8 +115,9 @@ export class Builder {
       r.visible = !!a;
       if (a) r.position.set(a[0] * GRID, a[1] * GRID, this.zP + 0.2);
     });
-    this.board.mesh.position.set(level.gap / 2, y1 + 0.75, this.zP);
-    this.board.mesh.scale.setScalar(Math.min(1.5, (x1 - x0) / 14));
+    const bs = Math.min(4.6, (x1 - x0) / 16.5);
+    this.board.mesh.scale.setScalar(bs);
+    this.board.mesh.position.set(level.gap / 2, y1 + 0.32 * bs, this.zP);
     this.history = [];
     this.load(design || { members: [], joints: [] }, false);
   }
@@ -160,6 +162,7 @@ export class Builder {
   }
 
   changed() {
+    this._brace = null;
     let c = 0;
     for (const m of this.members) c += memberCost(m.type, Math.hypot(m.i2 - m.i1, m.j2 - m.j1) * GRID);
     this.cost = c;
@@ -291,9 +294,9 @@ export class Builder {
   pick(x, y) {
     // a joint wins when the pointer is right on it; otherwise the nearest member
     for (const q of this.joints.values()) {
-      if (Math.hypot(x - q.i * GRID, y - q.j * GRID) < 0.42) return q.anchor ? { anchor: q } : { joint: q };
+      if (Math.hypot(x - q.i * GRID, y - q.j * GRID) < 0.42 * K) return q.anchor ? { anchor: q } : { joint: q };
     }
-    let best = null, bd = 0.55;
+    let best = null, bd = 0.55 * K;
     for (const m of this.members) {
       const ax = m.i1 * GRID, ay = m.j1 * GRID, bx = m.i2 * GRID, by = m.j2 * GRID;
       const l2 = (bx - ax) ** 2 + (by - ay) ** 2;
@@ -304,7 +307,7 @@ export class Builder {
     if (!best) {
       for (const q of this.joints.values()) {
         const d = Math.hypot(x - q.i * GRID, y - q.j * GRID);
-        if (d < 0.6 && !q.anchor) best = { joint: q };
+        if (d < 0.6 * K && !q.anchor) best = { joint: q };
       }
     }
     return best;
@@ -322,7 +325,7 @@ export class Builder {
       if (!p.active) continue;
       if (p.uiPanel) { p.hitDist = p.uiDist; if (this.drag && this.drag.ptr === p && p.justReleased) this.drag = null; continue; }
       const h = this.cast(p);
-      p.hitDist = h ? h.t : 30;
+      p.hitDist = h ? h.t : 30 * K;
       if (!h) { if (this.drag && this.drag.ptr === p && p.justReleased) this.drag = null; continue; }
       const ok = this.valid(h.i, h.j);
       const del = this.tool === 'delete';
@@ -394,12 +397,12 @@ export class Builder {
       this.ghost.visible = true;
       this.ghost.position.set((ax + bx) / 2, (ay + by) / 2, this.zP + 0.05);
       this.ghost.rotation.z = Math.atan2(by - ay, bx - ax);
-      this.ghost.scale.set(L, this.tool === 'road' ? 0.36 : 0.24, 0.24);
+      this.ghost.scale.set(L, (this.tool === 'road' ? 0.36 : 0.24) * K, 0.24);
       this.ghost.material.color.set(why ? PAL.red : (this.tool === 'road' ? 0x7d82a8 : PAL.cream));
       this.label.mesh.visible = true;
       const text = why && why !== 'same joint' ? why : `${money(memberCost(this.tool, L))}  ·  ${L.toFixed(1)} m`;
       this.label.set(text + (why ? '!' : ''), { text, bad: !!why });
-      this.label.mesh.position.set((ax + bx) / 2, (ay + by) / 2 + 1.1, this.zP + 0.4);
+      this.label.mesh.position.set((ax + bx) / 2, (ay + by) / 2 + 1.1 * K, this.zP + 0.4);
     } else { this.ghost.visible = false; this.label.mesh.visible = false; }
 
     for (const r of this.anchorRings) if (r.visible) r.scale.setScalar(1 + 0.1 * Math.sin(this.time * 3));
@@ -422,16 +425,20 @@ export class Builder {
   draw(extrude) {
     const v = this.view, t = this.time;
     v.begin(extrude);
+    // on the flat drawing, members and joints are drawn heavier so they read from the platform
+    const flat = 1 + (K - 1) * (1 - extrude);
     const road = this._road || (this._road = new Set()), used = this._used || (this._used = new Set());
     road.clear(); used.clear();
     for (const m of this.members) {
       const g = clamp((t - m.born) / 0.22, 0, 1);
       let col = m.type === 'road' ? this.colRoad : this.colSteel;
       if (this.delHover && this.delHover.member === m) col = this.colDel;
-      v.member(m.i1 * GRID, m.j1 * GRID, m.i2 * GRID, m.j2 * GRID, m.type === 'road', col, g <= 0 ? 0.001 : easeOutBack(g), 1 + 0.5 * (1 - g));
+      v.member(m.i1 * GRID, m.j1 * GRID, m.i2 * GRID, m.j2 * GRID, m.type === 'road', col, g <= 0 ? 0.001 : easeOutBack(g), (1 + 0.5 * (1 - g)) * flat);
       if (m.type === 'road') { road.add(key(m.i1, m.j1)); road.add(key(m.i2, m.j2)); }
     }
-    const sc = 1.7 - 0.7 * extrude;
+    const sc = (1.7 - 0.7 * extrude) * flat;
+    // the finished 3D bridge (title screen) is shown with its bracing
+    const bm = extrude > 0.999 ? this.braceCache() : null;
     for (const m of this.members) { used.add(key(m.i1, m.j1)); used.add(key(m.i2, m.j2)); }
     for (const q of this.joints.values()) {
       const k = key(q.i, q.j), u = used.has(k);
@@ -439,9 +446,20 @@ export class Builder {
       const g = clamp((t - q.born) / 0.2, 0, 1);
       let col = q.anchor ? this.colAnchor : this.colJoint;
       if (this.delHover && this.delHover.joint === q) col = this.colDel;
-      v.joint(q.i * GRID, q.j * GRID, col, sc * (g <= 0 ? 0.001 : easeOutBack(g)), u && (road.has(k) || q.j < 0 || q.j >= 2), road.has(k) ? -0.28 : 0);
+      const z = bm ? bm.model.zone[bm.index.get(k)] : 0;
+      v.joint(q.i * GRID, q.j * GRID, col, sc * (g <= 0 ? 0.001 : easeOutBack(g)), z > 0 && z < 4, z === 1 ? -0.28 : 0);
     }
+    if (bm) drawBraces(v, bm.model, bm.nodes, bm.members, 99, this.level.gap);
     v.end();
+  }
+
+  // nodes / members of the current drawing in the form the bracing code wants
+  braceCache() {
+    if (this._brace) return this._brace;
+    const index = new Map(), nodes = [];
+    for (const q of this.joints.values()) { index.set(key(q.i, q.j), nodes.length); nodes.push({ gi: q.i, gj: q.j, x: q.i * GRID, y: q.j * GRID }); }
+    const members = this.members.map(m => ({ a: index.get(key(m.i1, m.j1)), b: index.get(key(m.i2, m.j2)), road: m.type === 'road' }));
+    return (this._brace = { index, nodes, members, model: braceModel(nodes, members) });
   }
 
   show(on) {

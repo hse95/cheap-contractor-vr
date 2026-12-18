@@ -12,6 +12,7 @@ function basicMat(tex) {
 
 export class Button {
   // opts: w, h, label, sub, bg, fg, onClick, size (font size in m), icon(ctx, cx, cy, s, fg)
+  // drag: true makes it a grab handle: onDragStart(p), onDrag(p, grab) every frame while held, onDragEnd()
   constructor(opts) {
     Object.assign(this, { w: 0.3, h: 0.12, label: '', sub: '', bg: CSS.cream, fg: CSS.navyDark, size: 0.042, active: false, disabled: false, icon: null }, opts);
     const ct = canvasTexture(this.w * PPM, this.h * PPM);
@@ -126,16 +127,23 @@ export class Panel extends THREE.Group {
 }
 
 export class UI {
-  constructor(audio) { this.panels = []; this.audio = audio; }
+  constructor(audio) { this.panels = []; this.audio = audio; this.grab = null; }
   add(panel) { this.panels.push(panel); return panel; }
 
   // pointers: [{ active, origin, dir, justPressed, ui, hitDist }]
   update(dt, pointers) {
     const hoveredNow = this._hov || (this._hov = new Set());
     hoveredNow.clear();
+    // a grab handle that is being held follows its pointer until the trigger is released
+    if (this.grab) {
+      const g = this.grab, p = g.ptr;
+      if (!p.active || !p.pressed || !g.btn.mesh.visible || !g.panel.visible) { if (g.btn.onDragEnd) g.btn.onDragEnd(); this.grab = null; }
+      else if (g.btn.onDrag) g.btn.onDrag(p, g);
+    }
     for (const p of pointers) {
       p.ui = null; p.uiDist = Infinity; p.uiPanel = false;
       if (!p.active) continue;
+      if (this.grab && this.grab.ptr === p) { p.ui = this.grab.btn; p.uiDist = this.grab.dist; p.uiPanel = true; hoveredNow.add(p.ui); continue; }
       for (const panel of this.panels) {
         if (!panel.visible || !panel.parent) continue;
         // panel background blocks the pointer (so rays do not draw through a panel)
@@ -144,11 +152,17 @@ export class UI {
         for (const b of panel.buttons) {
           if (!b.mesh.visible) continue;
           const d = this.hit(b.mesh, b.w, b.h, p);
-          if (d !== null && d <= p.uiDist + 0.05) { p.uiDist = d; p.ui = b; p.uiPanel = true; }
+          if (d !== null && d <= p.uiDist + 0.05) { p.uiDist = d; p.ui = b; p.uiPanel = true; p.uiOwner = panel; }
         }
       }
       if (p.ui) hoveredNow.add(p.ui);
-      if (p.ui && p.justPressed) {
+      if (p.ui && p.justPressed && p.ui.drag && !this.grab) {
+        this.grab = { ptr: p, btn: p.ui, panel: p.uiOwner, dist: p.uiDist };
+        p.ui.press = 1;
+        if (p.ui.onDragStart) p.ui.onDragStart(p, this.grab);
+        this.audio.click(); if (p.haptic) p.haptic(0.5, 30);
+        p.consumed = true;
+      } else if (p.ui && p.justPressed) {
         if (p.ui.click()) { this.audio.click(); if (p.haptic) p.haptic(0.5, 30); }
         else this.audio.error();
         p.consumed = true;
@@ -189,6 +203,15 @@ export function text(ctx, str, x, y, sizePx, color = CSS.cream, weight = 700, al
 
 // simple vector icons (drawn, so no emoji fonts are needed)
 export const ICONS = {
+  grip(ctx, cx, cy, s, fg) {
+    ctx.fillStyle = fg;
+    for (let i = -2; i <= 2; i++) { ctx.beginPath(); ctx.arc(cx + i * s * 1.5, cy, s * 0.42, 0, 7); ctx.fill(); }
+  },
+  home(ctx, cx, cy, s, fg) {
+    ctx.strokeStyle = fg; ctx.lineWidth = s * 0.3; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath(); ctx.moveTo(cx - s, cy); ctx.lineTo(cx, cy - s * 0.9); ctx.lineTo(cx + s, cy);
+    ctx.moveTo(cx - s * 0.65, cy - s * 0.1); ctx.lineTo(cx - s * 0.65, cy + s * 0.85); ctx.lineTo(cx + s * 0.65, cy + s * 0.85); ctx.lineTo(cx + s * 0.65, cy - s * 0.1); ctx.stroke();
+  },
   undo(ctx, cx, cy, s, fg) {
     ctx.strokeStyle = fg; ctx.fillStyle = fg; ctx.lineWidth = s * 0.28; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.arc(cx, cy + s * 0.1, s * 0.75, Math.PI * 1.15, Math.PI * 0.25); ctx.stroke();

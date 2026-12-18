@@ -146,8 +146,9 @@ export class Truck {
     P.box(2.3, 0.95, 0.08, 0, 1.66, zb0 + 0.04, C);
     for (const s of [-1, 1]) P.box(0.2, 0.14, 0.05, s * 0.9, 0.98, zb1 + 0.02, PAL.red);
     P.box(2.3, 0.12, 0.1, 0, 0.72, zb1 + 0.03, PAL.navyDark);
-    P.cyl(0.06, 0.06, 1.95, 6, 0.98, 2.05, zc1 + 0.07, PAL.navyDark);
-    P.cyl(0.075, 0.075, 0.2, 6, 0.98, 2.95, zc1 + 0.07, PAL.cream);
+    // (nothing on the truck is taller than 2.9 m: it has to pass under the top struts of a one-cell truss)
+    P.cyl(0.06, 0.06, 1.7, 6, 0.98, 1.92, zc1 + 0.07, PAL.navyDark);
+    P.cyl(0.075, 0.075, 0.2, 6, 0.98, 2.78, zc1 + 0.07, PAL.cream);
     P.cyl(0.26, 0.26, 0.9, 8, -0.86, 0.72, zc1 + 0.55, PAL.cream, Math.PI / 2);
     if (spec.cargo === 'crates') {
       P.box(0.9, 0.9, 0.9, -0.55, 1.64, zb0 + 0.75, PAL.wood);
@@ -157,7 +158,7 @@ export class Truck {
       for (const s of [-1, 1]) P.box(0.06, 0.4, Lb - 0.1, s * 1.12, 1.38, zbm, C);
       P.box(2.3, 0.4, 0.06, 0, 1.38, zb1 - 0.03, C);
     } else if (spec.cargo === 'box') {
-      P.box(2.36, 1.85, Lb - 0.12, 0, 2.11, zbm + 0.06, PAL.cream);
+      P.box(2.36, 1.7, Lb - 0.12, 0, 2.035, zbm + 0.06, PAL.cream);
       P.box(2.38, 0.26, Lb - 0.4, 0, 1.9, zbm + 0.06, PAL.terracotta);
       P.box(2.38, 0.07, Lb - 0.4, 0, 2.2, zbm + 0.06, PAL.navy);
     } else {
@@ -283,7 +284,7 @@ export class Truck {
     this.diceA = 0; this.diceV = 0; this.diceB = 0; this.diceBV = 0;
 
     this.seatEye = new THREE.Vector3(-0.5, 2.15, zc0 + 1.15);
-    this.exhaust = new THREE.Vector3(0.98, 3.1, zc1 + 0.07);
+    this.exhaust = new THREE.Vector3(0.98, 2.93, zc1 + 0.07);
     this.length = wb + 2.7;
     this.phase = 0; this.thr = 0; this.acc = 0; this.wet = 0;
     this.shakeT = 0; this.gaugeT = 0; this.dispT = 0; this.lastSpeed = 0; this.squat = 0;

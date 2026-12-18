@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { GRID, LEVELS } from '../js/config.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = path.join(ROOT, 'tests', 'out');
@@ -63,6 +64,9 @@ const V = (x, y, z) => `new I.camera.position.constructor(${x}, ${y}, ${z})`;
 const btn = (panel, i) => `I.${panel}.buttons[${i}].mesh.getWorldPosition(new I.camera.position.constructor())`;
 const step = (page, s) => page.evaluate(s => window.__game.step(s), s);
 const info = page => page.evaluate(() => window.__game.info);
+// step the game until it reaches a state (the 2D -> 3D sequence takes a few seconds)
+const untilState = async (page, state, max = 16) => { for (let t = 0; t < max && (await info(page)).state !== state; t += 0.25) await step(page, 0.25); };
+const GAP = LEVELS.map(l => l.gap);
 
 // =====================================================================================
 // 1. Desktop play-through (game stepped manually so software rendering does not slow it down)
@@ -88,27 +92,27 @@ const info = page => page.evaluate(() => window.__game.info);
   const audioState = await page.evaluate(() => __game.internals.audio.ctx ? __game.internals.audio.ctx.state : 'none');
   check('desktop: Web Audio started after the first click', audioState === 'running', audioState);
 
-  // draw two members with the mouse: anchor (0,0) -> (2,0) road, then (2,0) -> (2,2) steel
+  // draw two members with the mouse (grid cells): anchor (0,0) -> (1,0) road, then (1,0) -> (1,1) steel
   const drag = async (x1, y1, x2, y2) => {
-    const a = await screenOf(page, V(x1, y1, 2.3)), b = await screenOf(page, V(x2, y2, 2.3));
+    const a = await screenOf(page, V(x1 * GRID, y1 * GRID, 2.3)), b = await screenOf(page, V(x2 * GRID, y2 * GRID, 2.3));
     await page.mouse.move(a.x, a.y); await step(page, 0.1);
     await page.mouse.down(); await step(page, 0.1);
     await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 3 }); await step(page, 0.1);
     await page.mouse.move(b.x, b.y, { steps: 3 }); await step(page, 0.1);
   };
-  await drag(0, 0, 2, 0);
+  await drag(0, 0, 1, 0);
   await shot(page, '02-build-dragging');
   await page.mouse.up(); await step(page, 0.4);
   check('desktop: dragging joint to joint adds a road member', (await info(page)).members === 1);
   await page.keyboard.press('Digit2'); await step(page, 0.1);
-  await drag(2, 0, 2, 2); await page.mouse.up(); await step(page, 0.3);
+  await drag(1, 0, 1, 1); await page.mouse.up(); await step(page, 0.3);
   let i = await info(page);
-  check('desktop: steel member added and cost updated', i.members === 2 && i.cost === 360 + 180, `cost $${i.cost}`);
+  check('desktop: steel member added and cost updated', i.members === 2 && i.cost === Math.round(180 * GRID) + Math.round(90 * GRID), `cost $${i.cost}`);
   // too long is rejected
-  await drag(0, 0, 6, 2); await page.mouse.up(); await step(page, 0.3);
+  await drag(0, 0, 3, 1); await page.mouse.up(); await step(page, 0.3);
   check('desktop: over-long member is rejected', (await info(page)).members === 2);
   // right-click deletes, Z undoes
-  p = await screenOf(page, V(2, 1, 2.3));
+  p = await screenOf(page, V(GRID, GRID / 2, 2.3));
   await page.mouse.move(p.x, p.y); await step(page, 0.1);
   await page.mouse.down({ button: 'right' }); await step(page, 0.1); await page.mouse.up({ button: 'right' }); await step(page, 0.2);
   check('desktop: right-click deletes a member', (await info(page)).members === 1);
@@ -136,7 +140,7 @@ const info = page => page.evaluate(() => window.__game.info);
     b.load({ members: [[0, 0, 1, 0, 'road'], [1, 0, 2, 0, 'road'], [0, 0, 2, 0, 'road'], [0, 0, 2, 0, 'steel']] }, false);
     return { a, costA, halves, loaded: b.members.length };
   });
-  check('desktop: a member laid over two others adds nothing', cut.a === 4 && cut.costA === 4 * 360, `${cut.a} members, $${cut.costA}`);
+  check('desktop: a member laid over two others adds nothing', cut.a === 4 && cut.costA === 4 * Math.round(180 * GRID), `${cut.a} members, $${cut.costA}`);
   check('desktop: a joint on the middle of a long member cuts it in two', cut.halves.length === 2, cut.halves.join(' | '));
   check('desktop: a loaded design cannot stack members', cut.loaded === 2, `${cut.loaded} members`);
 
@@ -146,10 +150,36 @@ const info = page => page.evaluate(() => window.__game.info);
     for (let k = 0; k < 8; k++) b.addMember(k, 0, k + 1, 0, 'road', true);
     __game.autopilot(true); __game.tryIt();
   });
-  for (let k = 0; k < 80; k++) { await step(page, 0.25); const q = await info(page); if (q.inWater || q.finished) break; }
+  for (let k = 0; k < 160; k++) { await step(page, 0.25); const q = await info(page); if (q.inWater || q.finished) break; }
   i = await info(page);
   check('desktop: a bare deck with no truss does not carry the truck', i.inWater && !i.finished && i.broken > 0, `${i.broken} members broke, cost $${i.cost}`);
   await page.evaluate(() => { __game.autopilot(false); __game.rebuild(); }); await step(page, 1.5);
+
+  // the build console can be dragged by its grab bar, keeps working there, and the home button puts it back
+  {
+    const tb = () => page.evaluate(() => { const I = __game.internals, t = I.toolbar, V3 = I.camera.position.constructor; const n = new V3(0, 0, 1).applyQuaternion(t.quaternion), to = I.camera.getWorldPosition(new V3()).sub(t.position).normalize(); return { p: t.position.toArray(), facing: n.dot(to), home: t.buttons[9].mesh.visible }; });
+    const t0 = await tb();
+    let h = await screenOf(page, btn('toolbar', 8));
+    await page.mouse.move(h.x, h.y); await step(page, 0.15);
+    await page.mouse.down(); await step(page, 0.1);
+    await page.mouse.move(h.x + 220, h.y - 200, { steps: 5 }); await step(page, 0.2);
+    await page.mouse.up(); await step(page, 0.3);
+    const t1 = await tb();
+    const moved = Math.hypot(t1.p[0] - t0.p[0], t1.p[1] - t0.p[1], t1.p[2] - t0.p[2]);
+    check('desktop: the console follows its grab bar and turns to face the player', moved > 0.3 && t1.facing > 0.97 && t1.home, `moved ${moved.toFixed(2)} m, facing ${t1.facing.toFixed(3)}`);
+    await shot(page, '03a-console-moved');
+    h = await screenOf(page, btn('toolbar', 1));
+    await page.mouse.move(h.x, h.y); await step(page, 0.1); await page.mouse.down(); await step(page, 0.05); await page.mouse.up(); await step(page, 0.2);
+    check('desktop: buttons still work where the console was dropped', (await page.evaluate(() => __game.internals.builder.tool)) === 'steel');
+    await page.evaluate(() => __game.start(0)); await step(page, 0.3);
+    const t2 = await tb();
+    check('desktop: the console stays where it was put', Math.hypot(t2.p[0] - t1.p[0], t2.p[1] - t1.p[1], t2.p[2] - t1.p[2]) < 0.01);
+    h = await screenOf(page, btn('toolbar', 9));
+    await page.mouse.move(h.x, h.y); await step(page, 0.1); await page.mouse.down(); await step(page, 0.05); await page.mouse.up(); await step(page, 0.3);
+    const t3 = await tb();
+    check('desktop: the home button puts the console back', Math.hypot(t3.p[0] - t0.p[0], t3.p[1] - t0.p[1], t3.p[2] - t0.p[2]) < 0.01 && !t3.home);
+    await page.mouse.move(640, 250); await step(page, 0.2);
+  }
 
   // sample bridge for the build screenshot
   await page.evaluate(() => { __game.internals.builder.clear(); __game.load('strong'); });
@@ -163,10 +193,24 @@ const info = page => page.evaluate(() => window.__game.info);
   await page.mouse.down(); await step(page, 0.05); await page.mouse.up(); await step(page, 0.9);
   check('desktop: Try it starts the extrusion', (await info(page)).state === 'launch');
   await shot(page, '04-extruding');
-  await step(page, 3.0);
+  const cap0 = await page.evaluate(() => document.getElementById('hint').textContent);
+  check('desktop: a caption explains the move from 2D to 3D', /From 2D to 3D \(1 \/ 4\)/.test(cap0), cap0.replace(/\n/g, ' | '));
+  // the bracing goes in while the player sits in the truck: floor beams, top struts, laterals, knee braces
+  const braceLog = [];
+  for (let t = 0; t < 16 && (await info(page)).state !== 'drive'; t += 0.5) {
+    await step(page, 0.5);
+    const b = await page.evaluate(() => ({ n: __game.internals.game.sim ? __game.internals.view.nt : -1, cap: document.getElementById('hint').textContent.split('\n')[1] || '' }));
+    braceLog.push(b);
+    if (b.cap.startsWith('Top struts') && !braceLog.shot) { braceLog.shot = true; await shot(page, '04b-bracing-going-in'); }
+  }
   i = await info(page);
   check('desktop: player is placed in the cockpit', i.state === 'drive' && i.view === 'cockpit');
-
+  const caps = [...new Set(braceLog.map(b => b.cap))].filter(Boolean);
+  check('desktop: bracing is added in stages with captions', caps.length >= 3 && caps.some(c => /Floor beams/.test(c)) && caps.some(c => /Top struts/.test(c)) && caps.some(c => /Portal/.test(c)), caps.join(' > '));
+  const brace = await page.evaluate(() => { const g = __game.internals.game, m = g.brace; return { parts: __game.internals.view.nt, xs: m.xs.length, knees: m.knees.length, top: m.zone.filter(z => z === 2).length, deck: m.zone.filter(z => z === 1).length }; });
+  const grew = braceLog.filter(b => b.n >= 0).map(b => b.n);
+  check('desktop: floor beams, top struts, lateral X bracing and knee braces are drawn', brace.deck === 9 && brace.top === 7 && brace.xs === 14 && brace.knees === 7 && brace.parts === 9 + 7 + 2 * 14 + 2 * 7 && grew[0] < brace.parts,
+    `${brace.deck} floor beams, ${brace.top} top struts, ${brace.xs} X-braced bays, ${brace.knees} knee-braced joints, ${brace.parts} parts`);
   // drive with the keyboard: W, then steer
   await page.mouse.move(640, 200);
   await page.keyboard.down('KeyW'); await step(page, 2.4);
@@ -178,7 +222,18 @@ const info = page => page.evaluate(() => window.__game.info);
   await page.keyboard.down('KeyA'); await step(page, 0.45); await page.keyboard.up('KeyA');
   await page.keyboard.up('KeyW');
   await page.evaluate(() => __game.autopilot(true));
-  for (let k = 0; k < 40 && (await info(page)).truckX < 9.5; k++) await step(page, 0.1);
+  // while the truck drives through, measure the gap between its highest point and the top struts above it
+  let minClear = 9;
+  for (let k = 0; k < 60 && (await info(page)).truckX < GAP[0] * 0.55; k++) {
+    await step(page, 0.1);
+    const c = await page.evaluate(() => {
+      const g = __game.internals.game, tp = g.truck.group.position;
+      const top = g.sim.nodes.filter((n, k) => g.brace.zone[k] === 2 && Math.abs(n.x - tp.x) < 2.6).map(n => n.y - 0.1);
+      return top.length ? Math.min(...top) - __game.info.truckTopNow : 9;
+    });
+    minClear = Math.min(minClear, c);
+  }
+  check('desktop: the truck passes under the top struts with room to spare', minClear > 0.2 && minClear < 2, `smallest gap ${minClear.toFixed(2)} m`);
   await shot(page, '05-drive-cockpit');
   const gauge = await page.evaluate(() => __game.internals.game.truck.cluster.key);
   check('desktop: speedometer and stress gauge are live', /^\d+:\d+$/.test(gauge) && !gauge.startsWith('0:'), gauge);
@@ -201,8 +256,8 @@ const info = page => page.evaluate(() => window.__game.info);
   await page.evaluate(() => { __game.load('weak'); });
   await step(page, 0.6);
   await page.keyboard.press('Enter'); await step(page, 0.2);
-  await page.evaluate(() => __game.autopilot(true)); await step(page, 3.4);
-  for (let k = 0; k < 80 && (await info(page)).truckX < 3.0; k++) await step(page, 0.1);
+  await page.evaluate(() => __game.autopilot(true)); await untilState(page, 'drive');
+  for (let k = 0; k < 80 && (await info(page)).truckX < 5.0; k++) await step(page, 0.1);
   await shot(page, '08-weak-bridge-sagging');
   for (let k = 0; k < 100 && !(await info(page)).inWater; k++) await step(page, 0.05);
   i = await info(page);
@@ -225,9 +280,9 @@ const info = page => page.evaluate(() => window.__game.info);
     await page.evaluate(L => { __game.start(L); }, L); await step(page, 1.0);
     await page.evaluate(() => __game.load('strong')); await step(page, 1.4);
     await shot(page, `12-level${L + 1}-build`);
-    await page.evaluate(() => { __game.autopilot(true); __game.tryIt(); }); await step(page, 5);
+    await page.evaluate(() => { __game.autopilot(true); __game.tryIt(); }); await untilState(page, 'drive');
     await page.evaluate(() => __game.setCam('cinematic'));
-    for (let k = 0; k < 60 && (await info(page)).truckX < (L === 1 ? 12 : 17); k++) await step(page, 0.2);
+    for (let k = 0; k < 90 && (await info(page)).truckX < GAP[L] * 0.5; k++) await step(page, 0.2);
     await step(page, 0.8);
     await shot(page, `13-level${L + 1}-cinematic`);
     await page.evaluate(() => __game.setCam('cockpit'));
@@ -345,25 +400,57 @@ const info = page => page.evaluate(() => window.__game.info);
     await page.evaluate(() => __game.step(1.2));
     await frames(3);
 
-    // draw a member with the ray: anchor (0,0) -> (2,0)
+    // draw a member with the ray: anchor (0,0) -> one cell to the right
     await aim('right', V(0, 0, 2.3));
     await trigger('right', 1);
-    await aim('right', V(2, 0, 2.3));
+    await aim('right', V(GRID, 0, 2.3));
     await page.screenshot({ path: path.join(OUT, '21-vr-build-drawing.png') });
     await trigger('right', 0);
     check('webxr: trigger-drag on the grid adds a member', (await info(page)).members === 1);
-    await aim('left', V(1, 0, 2.3));
+    await aim('left', V(GRID / 2, 0, 2.3));
     await trigger('left', 1, 'squeeze'); await trigger('left', 0, 'squeeze');
     check('webxr: grip deletes the member under the ray', (await info(page)).members === 0);
+
+    // move the console with the grab bar under it: hold the trigger on the bar, point somewhere else, release
+    {
+      const tb = () => page.evaluate(() => { const I = __game.internals, t = I.toolbar, V3 = I.camera.position.constructor; const n = new V3(0, 0, 1).applyQuaternion(t.quaternion), to = I.camera.getWorldPosition(new V3()).sub(t.position).normalize(); const hb = t.buttons[8].mesh.getWorldPosition(new V3()); return { p: t.position.toArray(), facing: n.dot(to), home: t.buttons[9].mesh.visible, below: t.buttons[8].mesh.position.y < 0, h: hb.toArray() }; });
+      const t0 = await tb();
+      check('webxr: the grab bar sits under the console', t0.below && !t0.home);
+      await aim('left', btn('toolbar', 8));
+      check('webxr: controller ray hovers the grab bar', await page.evaluate(() => __game.internals.toolbar.buttons[8].hovered));
+      await trigger('left', 1);
+      await aim('left', V(t0.h[0] - 0.7, t0.h[1] + 0.55, t0.h[2] + 0.1));
+      await page.screenshot({ path: path.join(OUT, '21b-vr-console-dragged.png') });
+      await trigger('left', 0);
+      await frames(3);
+      const t1 = await tb();
+      const moved = Math.hypot(t1.p[0] - t0.p[0], t1.p[1] - t0.p[1], t1.p[2] - t0.p[2]);
+      check('webxr: the console follows the controller and faces the player', moved > 0.4 && t1.facing > 0.97 && t1.home, `moved ${moved.toFixed(2)} m, facing ${t1.facing.toFixed(3)}`);
+      check('webxr: moving the console draws nothing on the grid', (await info(page)).members === 0);
+      await aim('left', btn('toolbar', 9));
+      await trigger('left', 1); await trigger('left', 0); await frames(3);
+      const t2 = await tb();
+      check('webxr: the home button puts the console back', Math.hypot(t2.p[0] - t0.p[0], t2.p[1] - t0.p[1], t2.p[2] - t0.p[2]) < 0.02 && !t2.home);
+      // leave it moved for the rest of the run: Try it must still work from the new place
+      await aim('left', btn('toolbar', 8)); await trigger('left', 1);
+      await aim('left', V(t0.h[0] + 0.5, t0.h[1] + 0.3, t0.h[2]));
+      await trigger('left', 0); await frames(3);
+      await aim('left', V(0, 30, -50));
+    }
 
     await page.evaluate(() => { __game.load('strong'); __game.step(1.0); });
     await aim('right', btn('toolbar', 7));
     await page.screenshot({ path: path.join(OUT, '22-vr-build-sample-bridge.png') });
     await trigger('right', 1); await trigger('right', 0);
     check('webxr: trigger on Try it launches', (await info(page)).state === 'launch');
-    await page.evaluate(() => __game.step(2.6));
-    await frames(6);
-    await page.evaluate(() => __game.step(1.0));
+    // 2D -> 3D from the platform, then the bracing goes in while the player sits in the truck
+    let shotB = false;
+    for (let t = 0; t < 16 && (await info(page)).state !== 'drive'; t += 0.4) {
+      await page.evaluate(() => __game.step(0.4)); await frames(2);
+      const q = await page.evaluate(() => ({ view: __game.info.view, stage: __game.internals.game.braceStage, T: __game.internals.game.braceT }));
+      if (!shotB && q.view === 'cockpit' && q.stage === 2 && q.T < 90) { shotB = true; await frames(3); await page.screenshot({ path: path.join(OUT, '22b-vr-bracing-from-the-seat.png') }); }
+    }
+    check('webxr: the bracing is shown from the driver seat before the drive', shotB);
     await frames(4);
     let i = await info(page);
     check('webxr: player is seated in the cockpit', i.state === 'drive' && i.view === 'cockpit');
@@ -397,7 +484,7 @@ const info = page => page.evaluate(() => window.__game.info);
     await trigger('right', 1);
 
     // drive across with the trigger held
-    for (let k = 0; k < 30 && (await info(page)).truckX < 9; k++) { await page.evaluate(() => __game.step(0.3)); await frames(1); }
+    for (let k = 0; k < 40 && (await info(page)).truckX < GAP[0] * 0.5; k++) { await page.evaluate(() => __game.step(0.3)); await frames(1); }
     await frames(3);
     await page.screenshot({ path: path.join(OUT, '23-vr-drive-cockpit.png') });
     for (let k = 0; k < 60 && !(await info(page)).panel; k++) { await page.evaluate(() => __game.step(0.4)); await frames(1); }
@@ -412,9 +499,9 @@ const info = page => page.evaluate(() => window.__game.info);
     await trigger('right', 1); await trigger('right', 0);
     await page.evaluate(() => __game.step(0.6)); await frames(4);
     check('webxr: Rebuild button works with the ray', (await info(page)).state === 'build');
-    await page.evaluate(() => { __game.load('weak'); __game.step(0.5); __game.tryIt(); __game.step(2.6); });
-    await frames(5);
-    await page.evaluate(() => __game.step(1.0)); await frames(3);
+    await page.evaluate(() => { __game.load('weak'); __game.step(0.5); __game.tryIt(); });
+    for (let t = 0; t < 16 && (await info(page)).state !== 'drive'; t += 0.5) { await page.evaluate(() => __game.step(0.5)); await frames(2); }
+    await frames(3);
     await trigger('right', 1);
     for (let k = 0; k < 80 && !(await info(page)).inWater; k++) { await page.evaluate(() => __game.step(0.2)); await frames(1); }
     await trigger('right', 0);

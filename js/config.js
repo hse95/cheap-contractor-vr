@@ -1,20 +1,23 @@
 // Cheap Contractor VR - shared constants, palette and level data.
 // Units: metres, kilograms, seconds, newtons.
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 
-export const GRID = 2;          // joint snapping grid (m)
-export const MAX_LEN = 4.5;     // longest member allowed (m)
+// One grid cell is 3.5 m, so a truss one cell tall clears the truck (about 3 m) and its top
+// chords can be braced overhead like a real through truss.
+export const GRID = 3.5;        // joint snapping grid (m)
+export const K = GRID / 2;      // size of the build area relative to a 2 m grid (drawing sizes scale with it)
+export const MAX_LEN = 2.25 * GRID;   // longest member allowed (m): two cells, or a 1 x 2 diagonal
 export const DECK_W = 4.6;      // distance between the two trusses (m)
 export const WATER_Y = -14;     // river surface
 export const BED_Y = -15.2;     // river bed
 export const G = 9.81;
-export const BUCKLE_L = 3.0;    // members longer than this lose compression capacity (Euler-style 1/L^2)
+export const BUCKLE_L = 1.5 * GRID;  // members longer than this lose compression capacity (Euler-style 1/L^2)
 
 // Member types. Stiffness is deliberately soft so sag and wobble are visible.
 export const MAT = {
-  road:  { name: 'Road',  cost: 180, mass: 120, EA: 5.0e7, strength: 150e3 },
-  steel: { name: 'Steel', cost: 90,  mass: 35,  EA: 0.9e7, strength: 150e3 },
+  road:  { name: 'Road',  cost: 180, mass: 240 / GRID, EA: 5.0e7, strength: 158e3 },
+  steel: { name: 'Steel', cost: 90,  mass: 70 / GRID,  EA: 0.9e7, strength: 158e3 },
 };
 
 // Build-area bounds in grid units, relative to the left anchor (0,0).
@@ -26,24 +29,24 @@ export const LEVELS = [
   {
     name: 'Creek Crossing',
     blurb: 'A small gap and a light truck. What could go wrong?',
-    gap: 16,
-    budget: 8500,
+    gap: 8 * GRID,
+    budget: 15000,
     anchors: [[0, 0], [8, 0], [0, -2], [8, -2]],
     truck: { name: 'Pickup', mass: 4000, wb: 3.2, accel: 3.4, color: 0xe07a5f, cargo: 'crates' },
   },
   {
     name: 'Canyon Road',
     blurb: 'Wider gap, heavier truck. Triangles are your friends.',
-    gap: 24,
-    budget: 15500,
+    gap: 12 * GRID,
+    budget: 27000,
     anchors: [[0, 0], [12, 0], [0, -2], [12, -2]],
     truck: { name: 'Box truck', mass: 6000, wb: 3.8, accel: 3.0, color: 0xf2cc8f, cargo: 'box' },
   },
   {
     name: 'The Big River',
-    blurb: 'A long span with one rock in the middle. Use it.',
-    gap: 32,
-    budget: 25000,
+    blurb: 'A long span with one rock in the middle. Fan your members out from it.',
+    gap: 16 * GRID,
+    budget: 44000,
     anchors: [[0, 0], [16, 0], [0, -2], [16, -2], [8, -3]],
     pier: [8, -3],
     truck: { name: 'Dump truck', mass: 11000, wb: 4.2, accel: 2.7, color: 0x81b29a, cargo: 'gravel' },

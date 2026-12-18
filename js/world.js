@@ -1,6 +1,6 @@
 // Procedural scenery: sky, light, water, cliffs, roads, trees, platform. No asset files.
 import * as THREE from 'three';
-import { PAL, WATER_Y, BED_Y, DECK_W, GRID, CSS } from './config.js';
+import { PAL, WATER_Y, BED_Y, DECK_W, GRID, K, CSS } from './config.js';
 import { Parts, vcMaterial, rng, vnoise, smoothstep, lerp, canvasTexture, FONT } from './util.js';
 import { START_X } from './physics.js';
 
@@ -276,7 +276,8 @@ export class World {
     // abutments, roads, rails for both banks (s = +1 left bank, -1 right bank mirrored)
     for (const s of [1, -1]) {
       const X = x => (s === 1 ? x : gap - x);
-      P.box(2.6, 5.6, 7.2, X(-1.3), -2.78, 0, PAL.concrete);
+      const ah = 2 * GRID + 1.6;                      // tall enough to carry the lower anchors
+      P.box(2.6, ah, 7.2, X(-1.3), 0.02 - ah / 2, 0, PAL.concrete);
       P.box(2.9, 0.3, 7.6, X(-1.35), -0.13, 0, 0xcfc9ba);
       P.box(150, 0.05, DECK_W - 0.5, X(-75), 0.03, 0, PAL.road);
       for (const z of [-1, 1]) P.box(150, 0.02, 0.12, X(-75), 0.062, z * (hw - 0.55), PAL.roadLine);
@@ -374,7 +375,7 @@ export class World {
         if (Math.abs(z) < 7.5) continue;
         const f = side === 1 ? fL : fR;
         const xl = f.edgeX(z) - 2.5 - Math.pow(R(), 1.6) * 110;
-        if (Math.abs(z) < 21 && xl > -46) continue;          // keep the bridge area clear for the cameras
+        if (Math.abs(z) < this.platformZ(level) + 6 && xl > -46 * K) continue;   // keep the bridge area clear for the cameras
         const y = f.height(xl, z);
         const x = side === 1 ? xl : gap - xl;
         const sc = 0.75 + R() * 0.95;
@@ -421,7 +422,7 @@ export class World {
     return g;
   }
 
-  platformZ(level) { return 13.5 + level.gap * 0.36; }
+  platformZ(level) { return 13.5 * K + level.gap * 0.36; }
 
   update(dt, cameraWorldPos) {
     this.time += dt;

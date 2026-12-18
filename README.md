@@ -12,23 +12,39 @@ A WebXR game for the Meta Quest 3 browser. It also runs in any desktop browser w
 
 ![Drawing a truss and turning it into a 3D bridge](docs/build.gif)
 
-**2. Drive.** You sit in the truck. Members turn from green to red as they are stressed, and the dashboard shows the highest stress so far.
+**2. From 2D to 3D.** Your flat drawing is one truss. The bridge is two of them, 4.6 m apart, and they have to be tied together. You watch this from the driver's seat, stage by stage (press the gas to skip):
+
+| Part | What it is |
+| --- | --- |
+| Floor beams | Cross beams under the deck, one at every deck joint |
+| Bottom lateral bracing | X bracing under the deck, between the floor beams |
+| Top struts | Cross beams between the two top chords, at every joint above the road |
+| Top lateral bracing | X bracing between the top struts |
+| Portal and sway bracing | Knee braces under the top struts, down to the posts |
+| Cross frames | X bracing between the two trusses below the deck (deck trusses) |
+
+One grid cell is 3.5 m and the trucks are about 3 m tall, so a truss one cell tall already clears the truck and gets the overhead bracing of a real through truss. The bracing is drawn only: the strength check is still the 2D truss you drew.
+
+![The bracing goes in, seen from the driver's seat](docs/bracing.gif)
+
+**3. Drive.** You sit in the truck. Members turn from green to red as they are stressed, and the dashboard shows the highest stress so far.
 
 ![Driving across from the cockpit, then the cinematic camera](docs/drive.gif)
 
-**3. Or get wet.** If a member breaks, the bridge sags and the truck goes into the river nose first. A moment later the view switches to the outside so you can see what is left.
+**4. Or get wet.** If a member breaks, the bridge sags and the truck goes into the river nose first. A moment later the view switches to the outside so you can see what is left.
 
 ![A weak bridge breaks and the truck falls into the river](docs/fail.gif)
 
-There are three levels, each with a wider gap and a heavier truck: Creek Crossing (16 m, 4 t pickup), Canyon Road (24 m, 6 t box truck), and The Big River (32 m, 11 t dump truck, with a rock pier in the middle).
+There are three levels, each with a wider gap and a heavier truck: Creek Crossing (28 m, 4 t pickup), Canyon Road (42 m, 6 t box truck), and The Big River (56 m, 11 t dump truck, with a rock pier in the middle).
 
 ## Building rules
 
-- A member breaks when its force reaches its strength. Members longer than 3 m are weaker in compression, so short members and triangles work best.
+- Joints snap to a 3.5 m grid. A member can be up to two cells long.
+- A member breaks when its force reaches its strength. Members longer than 5.25 m (one and a half cells) are weaker in compression, so short members and triangles work best.
 - The deck is not a rope. Where two road members run on in a line, the joint between them can bend only 6 degrees. Hold up every deck joint with a post, a diagonal or a brace, or the deck snaps there.
 - Members cannot lie on top of each other. A long member drawn over a joint is cut in two at that joint.
-- A road with nothing under or over it will not carry the truck on any level. Level 2 needs the lower anchors on the banks, and level 3 needs the pier.
-- A good bridge on each level costs about two thirds of the budget or more.
+- A road with nothing under or over it will not carry the truck on any level. Level 2 needs the lower anchors on the banks, and level 3 needs the pier, with members fanned out from it.
+- A good bridge costs about 60% of the budget or more.
 
 ## Controls
 
@@ -38,6 +54,7 @@ There are three levels, each with a wider gap and a heavier truck: Creek Crossin
 | --- | --- |
 | Point, press buttons, draw a member | Trigger (either hand): hold on a joint, drag, release |
 | Delete a member or joint | Grip while pointing at it |
+| Move the build console | Hold the trigger on the bar under it and point where you want it. The thumbstick moves it closer or farther. The home button puts it back |
 | Undo / switch Road and Steel | B or Y / A or X |
 | Gas / brake and reverse | Right trigger / left trigger or left grip |
 | Steer | Tilt both hands like a wheel, or use a thumbstick |
@@ -52,6 +69,7 @@ With one controller, the trigger is the gas and the grip is the brake.
 | --- | --- |
 | Draw a member | Drag from a joint to a grid point |
 | Delete | Right-click (or the Delete tool) |
+| Move the build console | Drag the bar above it |
 | Road, Steel, Delete, Undo | 1, 2, X, Z |
 | Try it | Enter |
 | Gas, brake and reverse, steer | W, S, A / D (or arrow keys) |
@@ -78,7 +96,7 @@ Push this folder to a repository, then go to Settings → Pages → Deploy from 
 node tests/physics.test.mjs          # truss simulation, no browser needed
 npm i -D playwright iwer && npx playwright install chromium
 node tests/browser.test.mjs          # desktop play-through, ?test=1, emulated Quest 3 session
-node tests/make-readme-gifs.mjs      # re-records the three animations above (needs ffmpeg)
+node tests/make-readme-gifs.mjs      # re-records the four animations above (needs ffmpeg)
 ```
 
 The physics test also drives about 50 player-style bridges from `tests/regression.json`: trusses that must hold at every speed, and bare decks, rope decks and half-finished trusses that must fail.

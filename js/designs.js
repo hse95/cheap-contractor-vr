@@ -1,6 +1,8 @@
 // Reference designs used by the hidden test hook (?test=1) and the demo mode.
 // A design is { members: [[i1, j1, i2, j2, type], ...] } in grid units.
 
+import { GRID } from './config.js';
+
 const S = (a, b, c, d) => [a, b, c, d, 'steel'];
 
 // Warren truss with verticals, one grid cell deep, above the deck.
@@ -37,7 +39,7 @@ function pierFan(c, d) {
 }
 
 export function strongDesign(level) {
-  const n = level.gap / 2;
+  const n = Math.round(level.gap / GRID);
   let M = warren(n);
   if (n > 8) M = M.concat(knee(n));
   if (level.pier) M = M.concat(pierFan(level.pier[0], -level.pier[1]));
@@ -46,7 +48,7 @@ export function strongDesign(level) {
 
 // Looks plausible, stands under its own weight, and fails once the truck is well onto the span.
 export function weakDesign(level) {
-  const n = level.gap / 2;
+  const n = Math.round(level.gap / GRID);
   if (level.pier) return { members: warren(n).concat(knee(n)) };       // forgot to use the pier
   if (n > 8) return { members: warren(n) };                            // forgot the lower anchors
   const deck = [];
