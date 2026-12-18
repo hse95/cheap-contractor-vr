@@ -1,7 +1,7 @@
 // Cheap Contractor VR - shared constants, palette and level data.
 // Units: metres, kilograms, seconds, newtons.
 
-export const VERSION = '1.0.1';
+export const VERSION = '1.1.0';
 
 export const GRID = 2;          // joint snapping grid (m)
 export const MAX_LEN = 4.5;     // longest member allowed (m)
@@ -13,7 +13,7 @@ export const BUCKLE_L = 3.0;    // members longer than this lose compression cap
 
 // Member types. Stiffness is deliberately soft so sag and wobble are visible.
 export const MAT = {
-  road:  { name: 'Road',  cost: 180, mass: 120, EA: 1.0e7, strength: 150e3 },
+  road:  { name: 'Road',  cost: 180, mass: 120, EA: 5.0e7, strength: 150e3 },
   steel: { name: 'Steel', cost: 90,  mass: 35,  EA: 0.9e7, strength: 150e3 },
 };
 
@@ -43,7 +43,7 @@ export const LEVELS = [
     name: 'The Big River',
     blurb: 'A long span with one rock in the middle. Use it.',
     gap: 32,
-    budget: 23500,
+    budget: 25000,
     anchors: [[0, 0], [16, 0], [0, -2], [16, -2], [8, -3]],
     pier: [8, -3],
     truck: { name: 'Dump truck', mass: 11000, wb: 4.2, accel: 2.7, color: 0x81b29a, cargo: 'gravel' },
@@ -98,6 +98,7 @@ export const FAIL_LINES = [
   'The invoice has been sent to you.',
   'Good news: the fish have a new reef.',
   'Triangles were optional. So was success.',
+  'A deck is not a rope.',
   'Value engineering, taken too far.',
   'Please do not tell the client.',
 ];

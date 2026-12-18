@@ -2,7 +2,7 @@
 // Joints snap to the grid; members connect joints; every member costs money.
 import * as THREE from 'three';
 import { GRID, MAX_LEN, DECK_W, MAT, PAL, CSS, GRID_MARGIN_X, GRID_MIN_J, GRID_MAX_J, memberCost } from './config.js';
-import { TextPlane, FONT, money, easeOutBack, clamp } from './util.js';
+import { TextPlane, FONT, money, easeOutBack, clamp, roundRect } from './util.js';
 
 const key = (i, j) => i + ',' + j;
 const _c = new THREE.Color();
@@ -75,7 +75,7 @@ export class Builder {
 
     this.label = new TextPlane(3.4, 0.8, (ctx, W, H, d) => {
       ctx.fillStyle = d.bad ? 'rgba(229,72,77,0.95)' : 'rgba(43,45,66,0.92)';
-      ctx.beginPath(); ctx.roundRect(4, 4, W - 8, H - 8, H * 0.3); ctx.fill();
+      roundRect(ctx, 4, 4, W - 8, H - 8, H * 0.3); ctx.fill();
       ctx.fillStyle = CSS.cream; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.font = `700 ${H * 0.5}px ${FONT}`; ctx.fillText(d.text, W / 2, H / 2 + 2);
     }, 150);
@@ -120,15 +120,31 @@ export class Builder {
     this.load(design || { members: [], joints: [] }, false);
   }
 
+  // Loads a design, keeping only what the current rules allow (saved designs can come from an
+  // older version, or from storage that was edited by hand): legal joints, legal members,
+  // no duplicates, and never more than the budget.
   load(design, animate = true) {
     this.joints.clear(); this.members = [];
     for (const [i, j] of this.level.anchors) this.joints.set(key(i, j), { i, j, anchor: true, born: -9 });
     const born = animate ? this.time : -9;
-    for (const [i, j] of design.joints || []) if (!this.joints.has(key(i, j))) this.joints.set(key(i, j), { i, j, anchor: false, born });
-    let k = 0;
-    for (const [i1, j1, i2, j2, type] of design.members || []) {
-      for (const [i, j] of [[i1, j1], [i2, j2]]) if (!this.joints.has(key(i, j))) this.joints.set(key(i, j), { i, j, anchor: false, born });
-      this.members.push({ i1, j1, i2, j2, type, born: animate ? this.time + (k++) * 0.012 : -9 });
+    const int = v => Number.isInteger(v);
+    const src = design && typeof design === 'object' ? design : {};
+    let k = 0, cost = 0;
+    for (const m of Array.isArray(src.members) ? src.members : []) {
+      if (!Array.isArray(m)) continue;
+      const [i1, j1, i2, j2, type] = m;
+      if (!int(i1) || !int(j1) || !int(i2) || !int(j2) || !MAT[type]) continue;
+      if (!this.valid(i1, j1) || !this.valid(i2, j2)) continue;
+      const L = Math.hypot(i2 - i1, j2 - j1) * GRID;
+      if (L < 0.01 || L > MAX_LEN + 1e-6 || this.hasMember(key(i1, j1), key(i2, j2))) continue;
+      if (cost + memberCost(type, L) > this.level.budget) continue;
+      this.place(i1, j1, i2, j2, type, animate ? this.time + (k++) * 0.012 : -9, born);
+      cost = 0;                                  // (a member laid over existing ones adds nothing)
+      for (const q of this.members) cost += memberCost(q.type, Math.hypot(q.i2 - q.i1, q.j2 - q.j1) * GRID);
+    }
+    for (const q of Array.isArray(src.joints) ? src.joints : []) {
+      if (!Array.isArray(q) || !int(q[0]) || !int(q[1]) || !this.valid(q[0], q[1])) continue;
+      this.ensureJoint(q[0], q[1], born);
     }
     this.drag = null;
     this.changed();
@@ -186,18 +202,62 @@ export class Builder {
     if (this.cost + memberCost(type, L) > this.level.budget) return 'Over budget';
     return null;
   }
-  addMember(i1, j1, i2, j2, type, silent = false) {
-    const why = this.why(i1, j1, i2, j2, type);
+  // Creates the joint if it is not there yet. A straight two-cell member that passes exactly over
+  // the new joint is cut in two at it, so members never lie on top of each other.
+  ensureJoint(i, j, born) {
+    const k = key(i, j);
+    if (this.joints.has(k)) return false;
+    this.joints.set(k, { i, j, anchor: false, born });
+    for (let n = this.members.length - 1; n >= 0; n--) {
+      const m = this.members[n];
+      if (m.i1 + m.i2 !== 2 * i || m.j1 + m.j2 !== 2 * j) continue;
+      this.members.splice(n, 1);
+      if (!this.hasMember(key(m.i1, m.j1), k)) this.members.push({ i1: m.i1, j1: m.j1, i2: i, j2: j, type: m.type, born: m.born });
+      if (!this.hasMember(k, key(m.i2, m.j2))) this.members.push({ i1: i, j1: j, i2: m.i2, j2: m.j2, type: m.type, born: m.born });
+    }
+    return true;
+  }
+  // Adds a member without any checks (callers validate first), creating its joints and
+  // splitting at a joint in the middle of a straight two-cell span.
+  place(i1, j1, i2, j2, type, born, jointBorn) {
+    const mid = this.splitAt(i1, j1, i2, j2);
+    const parts = mid ? [[i1, j1, mid[0], mid[1]], [mid[0], mid[1], i2, j2]] : [[i1, j1, i2, j2]];
+    for (const [a1, b1, a2, b2] of parts) {
+      this.ensureJoint(a1, b1, jointBorn); this.ensureJoint(a2, b2, jointBorn);
+      if (!this.hasMember(key(a1, b1), key(a2, b2))) this.members.push({ i1: a1, j1: b1, i2: a2, j2: b2, type, born });
+    }
+  }
+  inRange(i, j) { return i >= -GRID_MARGIN_X && i <= this.n + GRID_MARGIN_X && j >= GRID_MIN_J && j <= GRID_MAX_J; }
+  // A straight two-cell member that passes exactly over an existing joint is built as two
+  // one-cell members, so it is really connected to that joint.
+  splitAt(i1, j1, i2, j2) {
+    if ((i2 - i1) % 2 || (j2 - j1) % 2) return null;
+    const mi = (i1 + i2) / 2, mj = (j1 + j2) / 2;
+    return this.joints.has(key(mi, mj)) ? [mi, mj] : null;
+  }
+  addMember(i1, j1, i2, j2, type, silent = false, noHistory = false) {
+    const mid = this.splitAt(i1, j1, i2, j2);
+    let why;
+    if (mid) {
+      const a = this.hasMember(key(i1, j1), key(mid[0], mid[1])), b = this.hasMember(key(mid[0], mid[1]), key(i2, j2));
+      const L = Math.hypot(mid[0] - i1, mid[1] - j1) * GRID;
+      const need = (a ? 0 : memberCost(type, L)) + (b ? 0 : memberCost(type, L));
+      why = a && b ? 'Already built' : (this.cost + need > this.level.budget ? 'Over budget' : null);
+    } else why = this.why(i1, j1, i2, j2, type);
     if (why) { if (!silent) { this.audio.error(); this.say(why); } return false; }
-    this.pushHistory();
-    for (const [i, j] of [[i1, j1], [i2, j2]]) if (!this.joints.has(key(i, j))) this.joints.set(key(i, j), { i, j, anchor: false, born: this.time });
-    this.members.push({ i1, j1, i2, j2, type, born: this.time });
+    if (!noHistory) this.pushHistory();
+    this.place(i1, j1, i2, j2, type, this.time, this.time);
     this.changed();
     if (!silent) {
       this.audio.place();
       this.particles.sparks(i2 * GRID, j2 * GRID, this.zP + 0.2, 6, 0xf4f1de);
     }
     return true;
+  }
+  erase(target) {
+    if (target.member) this.removeMember(target.member);
+    else if (target.joint) this.removeJoint(target.joint);
+    else { this.audio.error(); this.say('Anchors are fixed'); }
   }
   removeMember(m) {
     this.pushHistory();
@@ -212,6 +272,7 @@ export class Builder {
     const k = key(q.i, q.j);
     this.members = this.members.filter(m => key(m.i1, m.j1) !== k && key(m.i2, m.j2) !== k);
     this.joints.delete(k);
+    if (this.drag && this.drag.i === q.i && this.drag.j === q.j) this.drag = null;
     this.particles.dust(q.i * GRID, q.j * GRID, this.zP + 0.2, 8, 0xf4f1de, 2);
     this.audio.remove();
     this.changed();
@@ -228,6 +289,10 @@ export class Builder {
     return { x, y, t, i: Math.round(x / GRID), j: Math.round(y / GRID) };
   }
   pick(x, y) {
+    // a joint wins when the pointer is right on it; otherwise the nearest member
+    for (const q of this.joints.values()) {
+      if (Math.hypot(x - q.i * GRID, y - q.j * GRID) < 0.42) return q.anchor ? { anchor: q } : { joint: q };
+    }
     let best = null, bd = 0.55;
     for (const m of this.members) {
       const ax = m.i1 * GRID, ay = m.j1 * GRID, bx = m.i2 * GRID, by = m.j2 * GRID;
@@ -262,14 +327,14 @@ export class Builder {
       const ok = this.valid(h.i, h.j);
       const del = this.tool === 'delete';
       const target = (del || p.justAlt || p.alt) ? this.pick(h.x, h.y) : null;
-      if (del && target && !this.drag) this.delHover = target;
+      if (del && target && !target.anchor && !this.drag) this.delHover = target;
 
       // hover ring
       const r = this.hoverRings[ring++];
       if (r && (ok || del)) {
-        r.visible = !del || !!target;
+        r.visible = !del || (!!target && !target.anchor);
         const s = 1 + 0.12 * Math.sin(this.time * 7);
-        if (del && target) {
+        if (del && target && !target.anchor) {
           const m = target.member;
           if (m) r.position.set((m.i1 + m.i2) * GRID / 2, (m.j1 + m.j2) * GRID / 2, this.zP + 0.25);
           else r.position.set(target.joint.i * GRID, target.joint.j * GRID, this.zP + 0.25);
@@ -282,24 +347,28 @@ export class Builder {
       }
 
       if (p.justAlt && target) {
-        if (target.member) this.removeMember(target.member); else this.removeJoint(target.joint);
+        this.erase(target);
         if (p.haptic) p.haptic(0.6, 40);
         continue;
       }
       if (p.justPressed && !p.consumed) {
         if (del) {
-          if (target) { if (target.member) this.removeMember(target.member); else this.removeJoint(target.joint); if (p.haptic) p.haptic(0.6, 40); }
+          if (target) { this.erase(target); if (p.haptic) p.haptic(0.6, 40); }
+        } else if (this.drag) {
+          // the other hand is already drawing a member: one drag at a time
         } else if (ok) {
           const k = key(h.i, h.j);
+          let fresh = false;
           if (!this.joints.has(k)) {
             this.pushHistory();
-            this.joints.set(k, { i: h.i, j: h.j, anchor: false, born: this.time });
+            this.ensureJoint(h.i, h.j, this.time);
             this.audio.joint();
             this.changed();
+            fresh = true;
           }
-          this.drag = { ptr: p, i: h.i, j: h.j };
+          this.drag = { ptr: p, i: h.i, j: h.j, fresh };
           if (p.haptic) p.haptic(0.3, 20);
-        } else { this.audio.error(); this.say('Cannot build inside the rock'); }
+        } else { this.audio.error(); this.say(this.inRange(h.i, h.j) ? 'Cannot build inside the rock' : 'Outside the build area'); }
       }
       if (this.drag && this.drag.ptr === p) {
         this.drag.h = h; this.drag.ok = ok;
@@ -307,7 +376,8 @@ export class Builder {
         if (p.justReleased || !p.pressed) {
           const d = this.drag; this.drag = null;
           if (ok && (h.i !== d.i || h.j !== d.j)) {
-            if (this.addMember(d.i, d.j, h.i, h.j, this.tool) && p.haptic) p.haptic(0.8, 50);
+            // (one undo step per drawn member, even when the drag also created its first joint)
+            if (this.addMember(d.i, d.j, h.i, h.j, this.tool, false, d.fresh) && p.haptic) p.haptic(0.8, 50);
           }
         }
       }
@@ -338,7 +408,9 @@ export class Builder {
 
   refreshBoard() {
     const left = this.level.budget - this.cost;
-    const hint = this.hint || this.baseHint;
+    // the bottom line of the board alternates between the controls and two building tips
+    const tips = [this.baseHint, 'Tip: hold up every deck joint, or the deck snaps there.', this.baseHint, 'Tip: triangles carry the load. Use the lower anchors.'];
+    const hint = this.hint || tips[Math.floor(this.time / 6) % tips.length];
     const d = {
       title: this.title || '', big: `${money(left)} left`, hint, low: left < this.level.budget * 0.08,
       warn: !!this.hint && this.hintWarn,
@@ -350,7 +422,8 @@ export class Builder {
   draw(extrude) {
     const v = this.view, t = this.time;
     v.begin(extrude);
-    const road = new Set();
+    const road = this._road || (this._road = new Set()), used = this._used || (this._used = new Set());
+    road.clear(); used.clear();
     for (const m of this.members) {
       const g = clamp((t - m.born) / 0.22, 0, 1);
       let col = m.type === 'road' ? this.colRoad : this.colSteel;
@@ -359,7 +432,6 @@ export class Builder {
       if (m.type === 'road') { road.add(key(m.i1, m.j1)); road.add(key(m.i2, m.j2)); }
     }
     const sc = 1.7 - 0.7 * extrude;
-    const used = new Set();
     for (const m of this.members) { used.add(key(m.i1, m.j1)); used.add(key(m.i2, m.j2)); }
     for (const q of this.joints.values()) {
       const k = key(q.i, q.j), u = used.has(k);

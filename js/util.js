@@ -137,8 +137,10 @@ export class Tweens {
   cancel(it) { const i = this.items.indexOf(it); if (i >= 0) this.items.splice(i, 1); }
   clear() { this.items.length = 0; }
   update(dt) {
+    if (!this.items.length) return;
     const items = this.items.slice();
     for (const it of items) {
+      if (!this.items.includes(it)) continue;      // cancelled or cleared by an earlier callback
       it.t += dt;
       const k = it.dur <= 0 ? 1 : Math.min(1, it.t / it.dur);
       if (it.fn) it.fn(it.ease(k));

@@ -44,12 +44,12 @@ export function strongDesign(level) {
   return { members: M };
 }
 
-// Looks plausible, fails once the truck is well onto the span.
+// Looks plausible, stands under its own weight, and fails once the truck is well onto the span.
 export function weakDesign(level) {
   const n = level.gap / 2;
-  let M = warren(n);
-  if (level.pier) return { members: M.concat(knee(n)) };       // forgot to use the pier
-  const mid = n / 2 - 0.5;
-  M = M.filter(m => !(m[4] === 'steel' && m[1] === 1 && m[3] === 1 && Math.abs(Math.min(m[0], m[2]) - mid) < 1));
-  return { members: M };
+  if (level.pier) return { members: warren(n).concat(knee(n)) };       // forgot to use the pier
+  if (n > 8) return { members: warren(n) };                            // forgot the lower anchors
+  const deck = [];
+  for (let i = 0; i < n; i++) deck.push([i, 0, i + 1, 0, 'road']);
+  return { members: deck.concat(knee(n)) };                            // nothing holds up the middle
 }

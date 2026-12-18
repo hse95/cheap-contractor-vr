@@ -83,7 +83,7 @@ export class Truck {
     // ---- chassis, hood, front ----
     P.box(1.0, 0.22, wb + 2.7, 0, 0.8, 0.15, PAL.navyDark);
     P.box(1.3, 0.5, 1.4, 0, 0.98, zf - 0.3, PAL.navyDark);
-    P.add(slopedBox(2.2, 0.5, 1.55, 0.2), C, Parts.mat(0, 1.4, zf - 0.325));
+    P.add(slopedBox(2.2, 0.4, 1.55, 0.18), C, Parts.mat(0, 1.3, zf - 0.325));
     P.box(1.6, 0.42, 0.06, 0, 1.25, zf - 1.115, PAL.navyDark);
     for (let i = 0; i < 4; i++) P.box(1.5, 0.035, 0.03, 0, 1.1 + i * 0.1, zf - 1.15, PAL.cream);
     for (const s of [-1, 1]) P.box(0.26, 0.18, 0.06, s * 0.93, 1.27, zf - 1.12, 0xfff3c4);
@@ -92,36 +92,35 @@ export class Truck {
 
     // ---- cab shell ----
     P.box(2.2, 0.1, 1.8, 0, 0.9, zcm, PAL.navyDark);                      // floor
-    P.box(2.2, 0.76, 0.1, 0, 1.3, zc0, C);                                // firewall
+    P.box(2.2, 0.62, 0.1, 0, 1.22, zc0, C);                               // firewall
+    // Open cab: low doors, thin pillars and a roll frame instead of a roof, so the driver can
+    // see the bridge, the trusses and the sky all around.
     for (const s of [-1, 1]) {
-      P.box(0.1, 0.92, 1.8, s * 1.1, 1.37, zcm, C);                       // door
-      P.box(0.04, 0.86, 1.7, s * 1.03, 1.38, zcm, PAL.navy);              // door liner
-      P.box(0.06, 0.05, 0.7, s * 1.0, 1.7, zcm + 0.2, PAL.navyDark);      // arm rest
-      P.box(0.1, 1.0, 0.1, s * 1.05, 2.27, zc0 + 0.02, C);                // A pillar
-      P.box(0.1, 1.0, 0.12, s * 1.05, 2.3, zc1 - 0.03, C);                // B pillar
-      P.box(0.08, 0.1, 1.8, s * 1.06, 2.74, zcm, C);                      // door top rail
-      P.box(0.5, 0.75, 0.1, s * 0.85, 2.3, zc1, C);                       // rear window sides
+      P.box(0.1, 0.62, 1.8, s * 1.1, 1.22, zcm, C);                       // door
+      P.box(0.04, 0.56, 1.7, s * 1.03, 1.23, zcm, PAL.navy);              // door liner
+      P.box(0.06, 0.04, 0.7, s * 1.0, 1.5, zcm + 0.2, PAL.navyDark);      // arm rest
+      P.box(0.06, 1.2, 0.06, s * 1.07, 2.13, zc0 + 0.02, C);              // A pillar
+      P.box(0.07, 1.2, 0.08, s * 1.07, 2.13, zc1 - 0.03, C);              // B pillar
+      P.box(0.06, 0.06, 1.8, s * 1.07, 2.74, zcm, C);                     // top rail
     }
-    P.box(2.2, 0.16, 0.1, 0, 2.71, zc0, C);                               // windshield header
-    P.box(2.32, 0.1, 1.96, 0, 2.82, zcm - 0.02, C);                       // roof
-    P.box(2.08, 0.03, 1.7, 0, 2.755, zcm, PAL.cream);                     // roof liner
-    P.box(2.2, 1.05, 0.1, 0, 1.42, zc1, C);                               // back wall
-    P.box(2.2, 0.22, 0.1, 0, 2.68, zc1, C);
-    P.box(2.3, 0.06, 0.16, 0, 2.9, zc0 + 0.25, PAL.cream);                // roof marker bar
-    for (let i = -2; i <= 2; i++) P.box(0.12, 0.07, 0.1, i * 0.42, 2.95, zc0 + 0.25, 0xffc857);
+    P.box(2.2, 0.08, 0.08, 0, 2.74, zc0 + 0.02, C);                       // windshield header
+    P.box(2.2, 0.08, 0.08, 0, 2.74, zc1 - 0.03, C);                       // rear bar
+    P.box(2.2, 0.62, 0.1, 0, 1.22, zc1, C);                               // back wall
+    P.box(2.24, 0.05, 0.12, 0, 2.8, zc0 + 0.02, PAL.cream);               // marker light bar
+    for (let i = -2; i <= 2; i++) P.box(0.12, 0.06, 0.1, i * 0.42, 2.85, zc0 + 0.02, 0xffc857);
 
-    // ---- dashboard ----
-    P.box(2.1, 0.32, 0.5, 0, 1.56, zc0 + 0.3, PAL.navy);
-    P.box(2.1, 0.03, 0.54, 0, 1.735, zc0 + 0.3, 0x50547a);
-    P.box(2.1, 0.035, 0.025, 0, 1.722, zc0 + 0.565, PAL.cream);
-    P.box(2.1, 0.5, 0.2, 0, 1.2, zc0 + 0.15, PAL.navyDark);
-    P.box(0.66, 0.24, 0.24, -0.5, 1.85, zc0 + 0.4, PAL.navyDark);         // binnacle
-    P.box(0.7, 0.025, 0.2, -0.5, 1.975, zc0 + 0.4, 0x50547a);
-    P.box(0.3, 0.1, 0.02, 0.42, 1.58, zc0 + 0.556, PAL.navyDark);         // radio
-    for (let i = 0; i < 3; i++) P.cyl(0.018, 0.018, 0.02, 8, 0.33 + i * 0.09, 1.49, zc0 + 0.556, PAL.cream, Math.PI / 2);
-    for (const x of [-0.95, 0.0, 0.95]) for (let i = 0; i < 3; i++) P.box(0.16, 0.012, 0.02, x, 1.6 + i * 0.03, zc0 + 0.556, PAL.navyDark);   // vents
-    P.box(0.5, 0.18, 0.02, 0.6, 1.36, zc0 + 0.256, PAL.navy);             // glove box
-    P.cyl(0.03, 0.03, 0.34, 6, -0.5, 1.6, zc0 + 0.6, PAL.navyDark, -1.15);   // steering column
+    // ---- dashboard (low, so the road is visible over it) ----
+    P.box(2.1, 0.26, 0.5, 0, 1.4, zc0 + 0.3, PAL.navy);
+    P.box(2.1, 0.03, 0.54, 0, 1.545, zc0 + 0.3, 0x50547a);
+    P.box(2.1, 0.035, 0.025, 0, 1.532, zc0 + 0.565, PAL.cream);
+    P.box(2.1, 0.4, 0.2, 0, 1.12, zc0 + 0.15, PAL.navyDark);
+    P.box(0.62, 0.22, 0.22, -0.5, 1.665, zc0 + 0.4, PAL.navyDark);        // binnacle
+    P.box(0.66, 0.025, 0.2, -0.5, 1.785, zc0 + 0.4, 0x50547a);
+    P.box(0.3, 0.09, 0.02, 0.42, 1.42, zc0 + 0.556, PAL.navyDark);        // radio
+    for (let i = 0; i < 3; i++) P.cyl(0.018, 0.018, 0.02, 8, 0.33 + i * 0.09, 1.33, zc0 + 0.556, PAL.cream, Math.PI / 2);
+    for (const x of [-0.95, 0.0, 0.95]) for (let i = 0; i < 2; i++) P.box(0.16, 0.012, 0.02, x, 1.46 + i * 0.03, zc0 + 0.556, PAL.navyDark);   // vents
+    P.box(0.5, 0.16, 0.02, 0.6, 1.18, zc0 + 0.256, PAL.navy);             // glove box
+    P.cyl(0.03, 0.03, 0.34, 6, -0.5, 1.42, zc0 + 0.6, PAL.navyDark, -1.15);   // steering column
     // seats
     for (const x of [-0.5, 0.5]) {
       P.box(0.58, 0.14, 0.56, x, 1.22, zc0 + 1.15, 0x50547a);
@@ -129,17 +128,16 @@ export class Truck {
       P.box(0.3, 0.2, 0.1, x, 2.1, zc0 + 1.54, 0x50547a);
       P.box(0.5, 0.3, 0.5, x, 1.02, zc0 + 1.15, PAL.navyDark);
     }
-    // gear stick, mirror housing, visors
+    // gear stick, rear-view mirror housing
     P.cyl(0.018, 0.018, 0.42, 6, 0.02, 1.15, zc0 + 0.78, PAL.cream, 0.25);
     P.box(0.07, 0.07, 0.07, 0.02, 1.37, zc0 + 0.83, PAL.terracotta);
     P.box(0.36, 0.11, 0.03, 0, 2.52, zc0 + 0.12, PAL.navyDark);
-    P.box(0.03, 0.1, 0.03, 0, 2.6, zc0 + 0.1, PAL.navyDark);
-    for (const x of [-0.55, 0.55]) P.box(0.5, 0.02, 0.17, x, 2.6, zc0 + 0.16, PAL.navy, 0.35);
+    P.box(0.03, 0.16, 0.03, 0, 2.63, zc0 + 0.08, PAL.navyDark);
     // side mirror arms + housings
     for (const s of [-1, 1]) {
-      P.box(0.34, 0.035, 0.035, s * 1.26, 2.24, zc0 + 0.04, PAL.navyDark);
-      P.box(0.34, 0.035, 0.035, s * 1.26, 1.96, zc0 + 0.04, PAL.navyDark);
-      P.box(0.26, 0.42, 0.05, s * 1.44, 2.1, zc0 + 0.03, C, 0, s === -1 ? 0.35 : -0.6);
+      P.box(0.3, 0.03, 0.03, s * 1.24, 2.22, zc0 + 0.04, PAL.navyDark);
+      P.box(0.3, 0.03, 0.03, s * 1.24, 1.98, zc0 + 0.04, PAL.navyDark);
+      P.box(0.22, 0.36, 0.05, s * 1.42, 2.1, zc0 + 0.03, C, 0, s === -1 ? 0.35 : -0.6);
     }
 
     // ---- bed and cargo ----
@@ -204,7 +202,7 @@ export class Truck {
     SW.box(0.045, 0.2, 0.03, 0, -0.1, 0, 0x26283a);
     SW.cyl(0.05, 0.05, 0.04, 10, 0, 0, 0.01, PAL.terracotta, Math.PI / 2);
     this.steerGroup = new THREE.Group();
-    this.steerGroup.position.set(-0.5, 1.66, zc0 + 0.76);
+    this.steerGroup.position.set(-0.5, 1.48, zc0 + 0.76);
     this.steerGroup.rotation.x = -0.42;
     this.steerWheel = new THREE.Mesh(SW.build(), vcMaterial());
     this.steerGroup.add(this.steerWheel);
@@ -213,16 +211,16 @@ export class Truck {
     // ---- gauges ----
     this.cluster = new TextPlane(0.56, 0.19, drawCluster, 900);
     this.cluster.mesh.material.transparent = false; this.cluster.mesh.material.depthWrite = true;
-    this.cluster.mesh.position.set(-0.5, 1.86, zc0 + 0.528);
+    this.cluster.mesh.position.set(-0.5, 1.672, zc0 + 0.518);
     this.cluster.mesh.rotation.x = -0.25;
     this.body.add(this.cluster.mesh);
     this.display = new TextPlane(0.5, 0.22, drawDisplay, 1000);
     this.display.mesh.material.transparent = false; this.display.mesh.material.depthWrite = true;
-    this.display.mesh.position.set(0.2, 1.87, zc0 + 0.4);
+    this.display.mesh.position.set(0.2, 1.69, zc0 + 0.4);
     this.display.mesh.rotation.set(-0.18, -0.42, 0, 'YXZ');
     this.body.add(this.display.mesh);
     const dispBack = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.26, 0.05), new THREE.MeshLambertMaterial({ color: PAL.navyDark }));
-    dispBack.position.set(0.2, 1.87, zc0 + 0.4).add(new THREE.Vector3(0.012, -0.005, -0.03));
+    dispBack.position.set(0.2, 1.69, zc0 + 0.4).add(new THREE.Vector3(0.012, -0.005, -0.03));
     dispBack.rotation.copy(this.display.mesh.rotation);
     this.body.add(dispBack);
 
@@ -238,8 +236,8 @@ export class Truck {
       m.position.set(x, y, z); m.rotation.y = ry;
       this.body.add(m); this.mirrors.push(m);
     };
-    mk(0.22, 0.38, -1.432, 2.1, zc0 + 0.062, 0.35, 1.0, 0.56);
-    mk(0.22, 0.38, 1.425, 2.1, zc0 + 0.066, -0.6, 0.44, 0.0);
+    mk(0.19, 0.32, -1.412, 2.1, zc0 + 0.062, 0.35, 1.0, 0.56);
+    mk(0.19, 0.32, 1.405, 2.1, zc0 + 0.066, -0.6, 0.44, 0.0);
     mk(0.33, 0.09, 0, 2.52, zc0 + 0.137, 0, 0.78, 0.22);
     this.mirrorCam = new THREE.PerspectiveCamera(58, 2, 0.6, 600);
     this.mirrorCam.position.set(0, 2.5, zb1 + 0.4);
@@ -247,7 +245,7 @@ export class Truck {
     this.group.add(this.mirrorCam);
 
     // ---- water sheet on the windshield (shown after a splash) ----
-    this.glass = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 0.92), new THREE.ShaderMaterial({
+    this.glass = new THREE.Mesh(new THREE.PlaneGeometry(2.08, 1.16), new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false,
       uniforms: { t: { value: 0 }, amt: { value: 0 } },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
@@ -269,7 +267,7 @@ export class Truck {
           #include <colorspace_fragment>
         }`,
     }));
-    this.glass.position.set(0, 2.17, zc0 + 0.03);
+    this.glass.position.set(0, 2.13, zc0 + 0.03);
     this.glass.renderOrder = 4; this.glass.visible = false;
     this.body.add(this.glass);
 
@@ -338,7 +336,8 @@ export class Truck {
   }
 
   dispose() {
-    this.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+    const shared = vcMaterial();
+    this.group.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material && o.material !== shared) o.material.dispose(); });
     this.cluster.tex.dispose(); this.display.tex.dispose();
   }
 }

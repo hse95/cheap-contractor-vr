@@ -14,6 +14,10 @@ export const H = 1 / 1440;           // fixed substep (s)
 const MAX_SUB = 80;                  // max substeps per advance() call
 const F_TAU = 0.012;                 // force smoothing time (s)
 export const TUNE = { axial: 12, global: 0.35, sky: 4 };   // damping rates (1/s)
+// A deck is not a rope: where two road members run on in a line, the joint between them may
+// only bend this far from its as-built shape before the deck snaps there. Trussed decks stay
+// under about 3 degrees; a deck that carries the truck by hanging like a chain bends 7-30.
+export const KINK_MAX = 6 * Math.PI / 180;
 const SETTLE_T = 1.6;                // heavy damping while the bridge takes its own weight
 const V_MAX = 11;                    // truck top speed (m/s)
 const BRAKE = 7;                     // m/s^2
@@ -37,6 +41,7 @@ export class TrussSim {
     this.maxRatioNow = 0;    // highest stress ratio right now
     this.brokenCount = 0;
     this.plops = 0;
+    this.pier = level.pier ? { x: level.pier[0] * GRID, top: level.pier[1] * GRID, hw: 1.45 } : null;
 
     const index = new Map();
     const get = (i, j, fixed) => {
@@ -63,9 +68,21 @@ export class TrussSim {
       na.m += mm / 2; nb.m += mm / 2;
       this.members.push({
         a, b, L0, type, road: type === 'road', comp: L0 / mat.EA,
-        capT: cap.t, capC: cap.c, f: 0, ratio: 0, shown: 0,
+        capT: cap.t, capC: cap.c, f: 0, ratio: 0, shown: 0, kr: 0,
         broken: false, debris: false, mass: mm,
       });
+    }
+    // Road lines: pairs of road members that meet at a joint and continue each other
+    // (more than about 135 degrees apart). rest = their as-built angle.
+    this.kinks = [];
+    for (let p = 0; p < this.members.length; p++) for (let q = p + 1; q < this.members.length; q++) {
+      const A = this.members[p], B = this.members[q];
+      if (!A.road || !B.road) continue;
+      const j = (A.a === B.a || A.a === B.b) ? A.a : (A.b === B.a || A.b === B.b) ? A.b : -1;
+      if (j < 0) continue;
+      const K = { A, B, j, oa: A.a === j ? A.b : A.a, ob: B.a === j ? B.b : B.a, rest: 0, k: 0 };
+      K.rest = this.kinkAngle(K);
+      if (Math.abs(K.rest) > 2.35) this.kinks.push(K);
     }
     for (const n of this.nodes) {
       n.m += 25;                       // gusset plate
@@ -79,7 +96,7 @@ export class TrussSim {
       wb: t.wb, mass: t.mass, accel: t.accel,
       wheels: [mk(START_X - t.wb, t.mass * 0.55), mk(START_X, t.mass * 0.45)],
       speed: 0, odo: 0, inWater: false, splashed: false, finished: false,
-      airborne: false, impact: 0,
+      airborne: false, impact: 0, airT: 0, lowT: 0, bogT: 0, wrecked: false,
     };
   }
 
@@ -101,12 +118,15 @@ export class TrussSim {
     const gap = this.gap;
     this.time += h;
     const settling = this.time < SETTLE_T;
+    // The bridge's own weight is applied gradually over the first second, so a design is not
+    // overloaded by the jolt of appearing in mid-air.
+    const gk = this.time < 1 ? this.time * this.time * (3 - 2 * this.time) : 1;
 
     // 1. integrate
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i];
       if (n.fixed) continue;
-      let g = G;
+      let g = G * gk;
       if (n.y < WATER_Y) {
         if (!n.wet) { n.wet = true; if (this.plops < 24) { this.plops++; this.events.push({ type: 'plop', x: n.x, v: Math.abs(n.vy) }); } }
         g *= 0.2; n.vx *= 1 - 4 * h; n.vy *= 1 - 4 * h;
@@ -134,7 +154,8 @@ export class TrussSim {
         if (o.wet && p.y > o.y + 0.5) {
           const dir = i === 1 ? 1 : -1;
           const blocked = dir > 0 ? p.x > gap - 0.75 : p.x < 0.75;      // leaning on a cliff
-          if (blocked) o.vx -= dir * 22 * h; else p.vx += dir * 22 * h;
+          p.vx *= 1 - 5 * h;                                             // the water has stopped the truck
+          if (blocked) o.vx -= dir * 30 * h; else p.vx += dir * 30 * h;
         }
       }
       p.vy -= g * h;
@@ -219,6 +240,15 @@ export class TrussSim {
     }
     const ad = Math.min(1, TUNE.axial * h);
     const fk = Math.min(1, h / F_TAU);
+    for (let i = 0; i < this.kinks.length; i++) {
+      const K = this.kinks[i];
+      if (K.A.broken || K.B.broken) { K.k = 0; continue; }
+      let d = Math.abs(this.kinkAngle(K) - K.rest);
+      if (d > Math.PI) d = 2 * Math.PI - d;
+      K.k += (d / KINK_MAX - K.k) * fk;
+      if (K.k > K.A.kr) K.A.kr = K.k;
+      if (K.k > K.B.kr) K.B.kr = K.k;
+    }
     let now = 0;
     for (let i = 0; i < members.length; i++) {
       const m = members[i];
@@ -236,7 +266,9 @@ export class TrussSim {
       }
       if (m.debris) continue;
       m.f += (m.fi - m.f) * fk;
-      const ratio = m.f >= 0 ? m.f / m.capT : -m.f / m.capC;
+      let ratio = m.f >= 0 ? m.f / m.capT : -m.f / m.capC;
+      if (m.kr > ratio) ratio = m.kr;            // bent too far at a deck joint
+      m.kr = 0;
       m.ratio = ratio;
       m.shown += (ratio - m.shown) * Math.min(1, h / 0.05);
       if (ratio > now) now = ratio;
@@ -277,20 +309,38 @@ export class TrussSim {
     }
     truck.airborne = !any;
     if (!any && !truck.inWater) {
-      // Free fall: damp the tumbling and keep the nose within about 60 degrees of level, so the
-      // truck dives in nose-first (or tail-first) and is not upside down when it hits the water.
-      const nx = -ay, ny = ax;                              // perpendicular to the chassis
-      const L = truck.wb, LIM = 1.05;
-      const om = ((f.vx - r.vx) * nx + (f.vy - r.vy) * ny) / L;
-      const phi = Math.atan2(ay, ax);
-      let alpha = -om * 4;
-      if (Math.abs(phi) > LIM) alpha += 30 * (Math.sign(phi) * LIM - phi);
-      const du = alpha * L * h, ws = r.w + f.w;
-      f.vx += nx * du * f.w / ws; f.vy += ny * du * f.w / ws;
-      r.vx -= nx * du * r.w / ws; r.vy -= ny * du * r.w / ws;
-    }
+      // Free fall: after a moment in the air the truck noses down (about 65 degrees) and holds
+      // that attitude, so the driver looks at the water coming up and the cab hits it first.
+      truck.airT += h;
+      if (truck.airT > 0.12) {
+        const nx = -ay, ny = ax;                            // perpendicular to the chassis
+        const L = truck.wb;
+        const om = ((f.vx - r.vx) * nx + (f.vy - r.vy) * ny) / L;
+        const phi = Math.atan2(ay, ax);
+        const alpha = 16 * (-1.13 - phi) - 6 * om;
+        const du = alpha * L * h, ws = r.w + f.w;
+        f.vx += nx * du * f.w / ws; f.vy += ny * du * f.w / ws;
+        r.vx -= nx * du * r.w / ws; r.vy -= ny * du * r.w / ws;
+      }
+    } else truck.airT = 0;
     truck.speed = vsum / 2;
     truck.odo += truck.speed * h;
+    // Wrecked without reaching the water: lying on the rock pier or on debris, or hanging
+    // from what is left of the deck. Counts as a failed run after a few seconds.
+    if (!truck.finished && !truck.inWater) {
+      const hi = Math.max(r.y, f.y), lo = Math.min(r.y, f.y);
+      const down = hi < -2.5, stuck = lo < -2.0 && Math.abs(truck.speed) < 0.4;
+      // sitting in a sagging deck with the throttle down and going nowhere
+      const bogged = (ctl.drive || 0) > 0.5 && !((ctl.brake || 0) > 0.1) && Math.abs(truck.speed) < 0.2 && f.x > 0.5 && r.x < gap - 0.5;
+      if (bogged) { truck.bogT += h; if (truck.bogT > 6 && !down && !stuck) truck.lowT = 99; } else truck.bogT = 0;
+      if (down || stuck || truck.lowT > 90) {
+        truck.lowT += h;
+        if (truck.lowT > (down ? 2.4 : 3.5)) {
+          truck.inWater = true; truck.wrecked = true;
+          this.events.push({ type: 'wreck', x: (r.x + f.x) / 2, y: (r.y + f.y) / 2 });
+        }
+      } else truck.lowT = 0;
+    }
     if (!truck.finished && !truck.inWater && r.x > gap + 2.5 && r.contact && r.y < WHEEL_R + 0.3) {
       truck.finished = true;
       this.events.push({ type: 'finish' });
@@ -327,8 +377,32 @@ export class TrussSim {
       p.x += wx * pen; p.y += ny * pen;
       if (isWheel) { p.contact = true; p.nx = wx; p.ny = ny; }
     }
+    // mid-river rock pier (a box: flat top, vertical sides)
+    const pier = this.pier;
+    if (pier && p.y - rad < pier.top && Math.abs(p.x - pier.x) < pier.hw + rad) {
+      const dx = p.x - pier.x, sx = dx < 0 ? -1 : 1;
+      let nx = 0, ny = 0, pen = 0;
+      if (Math.abs(dx) <= pier.hw) {
+        const up = pier.top + rad - p.y, side = pier.hw + rad - Math.abs(dx);
+        if (up <= side + 0.05) { ny = 1; pen = up; } else { nx = sx; pen = side; }
+      } else if (p.y <= pier.top) { nx = sx; pen = pier.hw + rad - Math.abs(dx); }
+      else {
+        const ex = dx - sx * pier.hw, ey = p.y - pier.top, d = Math.hypot(ex, ey);
+        if (d < rad && d > 1e-9) { nx = ex / d; ny = ey / d; pen = rad - d; }
+      }
+      if (pen > 0) {
+        p.x += nx * pen; p.y += ny * pen;
+        if (isWheel) { p.contact = true; p.nx = nx; p.ny = ny; }
+      }
+    }
   }
 
+  // signed angle at joint K.j between the two road members of a road line
+  kinkAngle(K) {
+    const c = this.nodes[K.j], a = this.nodes[K.oa], b = this.nodes[K.ob];
+    const ux = a.x - c.x, uy = a.y - c.y, vx = b.x - c.x, vy = b.y - c.y;
+    return Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+  }
   breakMember(m) {
     m.broken = true;
     this.brokenCount++;

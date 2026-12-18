@@ -11,7 +11,7 @@ import { Input } from './input.js';
 import { UI, Panel, Button, text, ICONS } from './ui.js';
 import { AudioSys } from './audio.js';
 import { Particles, Ripples, ScreenFx } from './effects.js';
-import { Tweens, clamp, damp, money, stressColor, easeInOut } from './util.js';
+import { Tweens, clamp, damp, money, stressColor, easeInOut, roundRect } from './util.js';
 import { strongDesign, weakDesign } from './designs.js';
 import { runSelfTest } from './testhook.js';
 
@@ -73,11 +73,11 @@ const game = {
   sim: null, truck: null, psi: 0, z: 0, steer: 0, throttle: 0, autopilot: false,
   extrude: 0, time: 0, stateT: 0, sunkT: 0, holdBack: 0, revT: 0,
   success: false, panelShown: false, failCam: new THREE.Vector3(), wreckX: 0, strut: [], frame: 0,
-  scrapeT: 0, creakT: 0, smokeT: 0, dustT: 0, lastCost: 0, churnT: 0, failLookX: 0,
+  scrapeT: 0, creakT: 0, smokeT: 0, dustT: 0, lastCost: 0, churnT: 0, failLookX: 0, failLookY: 0, xrLocal: false,
 };
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
-const _q1 = new THREE.Quaternion(), _e1 = new THREE.Euler(), _c1 = new THREE.Color();
-const Y = new THREE.Vector3(0, 1, 0);
+const _q1 = new THREE.Quaternion(), _e1 = new THREE.Euler(), _c1 = new THREE.Color(), _m4 = new THREE.Matrix4();
+const Y = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0);
 const debrisColor = new THREE.Color(0x8f8a86), jointColor = new THREE.Color(0xf4f1de), anchorColor = new THREE.Color(PAL.terracotta);
 
 // ---------- player placement (VR rig) ----------
@@ -94,11 +94,14 @@ const player = {
     this.mode = mode;
     this.apply(target, yaw);
   },
-  apply(target, yaw) {
-    const ry = yaw + this.yawOff;
-    rig.rotation.set(0, ry, 0);
-    _v1.copy(this.calib).applyAxisAngle(Y, ry);
-    if (this.mode === 'floor') rig.position.set(target.x - _v1.x, target.y, target.z - _v1.z);
+  // pitch (about the truck's side axis) is only used while the truck is falling
+  apply(target, yaw, pitch = 0) {
+    if (pitch) {
+      rig.quaternion.setFromAxisAngle(Y, yaw).multiply(_q1.setFromAxisAngle(X, pitch)).multiply(_q1.setFromAxisAngle(Y, this.yawOff));
+    } else rig.rotation.set(0, yaw + this.yawOff, 0);
+    _v1.copy(this.calib).applyQuaternion(rig.quaternion);
+    // (in the seated 'local' fallback space the origin is at head height, not on the floor)
+    if (this.mode === 'floor') rig.position.set(target.x - _v1.x, target.y + (game.xrLocal ? 1.6 : 0), target.z - _v1.z);
     else rig.position.copy(target).sub(_v1);
   },
 };
@@ -161,7 +164,7 @@ const titlePanel = ui.add(new Panel({
     text(ctx, 'CHEAP', W * 0.5 - ppm * 0.02, H * 0.135, ppm * 0.13, CSS.cream, 800);
     text(ctx, 'CONTRACTOR', W * 0.5 - ppm * 0.08, H * 0.25, ppm * 0.13, CSS.cream, 800);
     ctx.fillStyle = CSS.terracotta;
-    ctx.beginPath(); ctx.roundRect(W * 0.5 + ppm * 0.4, H * 0.25 - ppm * 0.058, ppm * 0.2, ppm * 0.11, ppm * 0.025); ctx.fill();
+    roundRect(ctx, W * 0.5 + ppm * 0.4, H * 0.25 - ppm * 0.058, ppm * 0.2, ppm * 0.11, ppm * 0.025); ctx.fill();
     text(ctx, 'VR', W * 0.5 + ppm * 0.5, H * 0.25 + 2, ppm * 0.075, CSS.cream, 800);
     text(ctx, 'Build it cheap. Drive it yourself.', W * 0.5, H * 0.35, ppm * 0.048, CSS.sand, 500);
     text(ctx, 'LEVEL', W * 0.5 - ppm * 0.42, H * 0.675, ppm * 0.04, CSS.muted, 700);
@@ -198,8 +201,8 @@ const toolbar = ui.add(new Panel({
     text(ctx, d.right, W - ppm * 0.06, H * 0.19, ppm * 0.04, d.low ? CSS.red : CSS.sand, 700, 'right');
     // budget bar
     const x = ppm * 0.06, w = W - ppm * 0.12, y = H * 0.325, h = ppm * 0.014;
-    ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.beginPath(); ctx.roundRect(x, y, w, h, h / 2); ctx.fill();
-    ctx.fillStyle = d.low ? CSS.red : CSS.sage; ctx.beginPath(); ctx.roundRect(x, y, Math.max(h, w * d.frac), h, h / 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.14)'; roundRect(ctx, x, y, w, h, h / 2); ctx.fill();
+    ctx.fillStyle = d.low ? CSS.red : CSS.sage; roundRect(ctx, x, y, Math.max(h, w * d.frac), h, h / 2); ctx.fill();
   },
 }));
 const by = -0.065;
@@ -268,7 +271,8 @@ function showResult(success) {
     rows: [
       ['Bridge cost', money(cost)],
       [success ? 'Under budget by' : 'Money in the river', success ? money(L.budget - cost) : money(cost), success ? CSS.sage : CSS.terracotta],
-      ['Max stress', Math.round(sim.maxRatio * 100) + '%', sim.maxRatio > 0.85 ? CSS.terracotta : CSS.cream],
+      // (a bridge that held never reached 100%: that is the breaking point)
+      ['Max stress', Math.min(success ? 99 : 100, Math.round(sim.maxRatio * 100)) + '%', sim.maxRatio > 0.85 ? CSS.terracotta : CSS.cream],
       [success ? 'Members used' : 'Members broken', success ? String(builder.members.length) : String(sim.brokenCount)],
     ],
   };
@@ -339,6 +343,7 @@ function gotoTitle() {
 function startBuild(i) {
   if (i !== game.levelIndex || !game.level) setLevel(i);
   clearRun();
+  game.autopilot = false;
   game.state = 'build'; game.stateT = 0;
   titlePanel.hide();
   builder.show(true);
@@ -354,6 +359,7 @@ function startBuild(i) {
 function tryIt() {
   if (game.state !== 'build') return;
   if (!builder.members.some(m => m.type === 'road')) { audio.error(); builder.say('Draw at least one road member first'); return; }
+  if (builder.cost > game.level.budget) { audio.error(); builder.say('Over budget'); return; }
   game.state = 'launch'; game.stateT = 0;
   builder.show(false); toolbar.hide();
   store.set('design.' + game.levelIndex, builder.getDesign());
@@ -482,14 +488,8 @@ function updateDrive(dt) {
 
   // events from the simulation
   for (const ev of sim.events) {
-    if (ev.type === 'break') {
-      audio.snap(ev.nth < 6 ? 1 : 0.55);
-      for (const z of [-1, 1]) particles.sparks(ev.x, ev.y, z * DECK_W / 2, 9);
-      particles.dust(ev.x, ev.y, 0, 5, 0xd8d4c8, 3);
-      input.pulseAll(0.9, 90);
-    } else if (ev.type === 'plop') {
-      const z = (Math.random() < 0.5 ? -1 : 1) * DECK_W / 2;
-      particles.plop(ev.x, z); ripples.add(ev.x, z, 3, 1.6); audio.plop();
+    if (bridgeEvent(ev)) {
+      // handled
     } else if (ev.type === 'splash') {
       const pw = clamp(ev.v / 12, 0.7, 1.3);
       particles.splash(ev.x, game.z, pw);
@@ -508,6 +508,12 @@ function updateDrive(dt) {
       fx.doFlash(0.45, 0.45);
       game.truck.wet = 1;
       input.pulseAll(0.8, 200);
+    } else if (ev.type === 'wreck') {
+      // stopped for good without reaching the water (on the rock, on debris, or hanging)
+      audio.thud(0.8); audio.setEngine(0, 0, false);
+      input.pulseAll(0.8, 200);
+      game.state = 'sunk'; game.sunkT = 0; game.wreckX = ev.x; game.churnT = 99;
+      setHint('');
     } else if (ev.type === 'finish') {
       game.state = 'result'; game.stateT = 0; game.success = true;
       setHint('');
@@ -555,7 +561,7 @@ function updateDrive(dt) {
     t.dispT = 0.2;
     t.setDisplay({
       title: `LEVEL ${game.levelIndex + 1}  ·  ${L.name}`,
-      line1: sim.brokenCount ? 'BRIDGE DAMAGED' : `Max stress ${Math.round(sim.maxRatio * 100)}%`,
+      line1: sim.brokenCount ? 'BRIDGE DAMAGED' : `Max stress ${Math.min(99, Math.round(sim.maxRatio * 100))}%`,
       line2: `Load ${(L.truck.mass / 1000).toFixed(1)} t  ·  Bridge ${money(builder.cost)}`,
       hint: presenting() ? 'Hold B / Y: back to drawing' : (game.autopilot ? 'Autopilot on (P)' : 'R: rebuild   C: camera'),
       warn: sim.brokenCount > 0,
@@ -567,7 +573,7 @@ function updateDrive(dt) {
     const before = game.sunkT;
     game.sunkT += dt;
     // water keeps churning around the wreck for a few seconds
-    if (game.sunkT < 3.2) {
+    if (game.sunkT < 3.2 && !tr.wrecked) {
       game.churnT -= dt;
       if (game.churnT <= 0) {
         game.churnT = 0.07;
@@ -579,7 +585,8 @@ function updateDrive(dt) {
     if (before < 1.2 && game.sunkT >= 1.2) {
       game.wreckX = (tr.wheels[0].x + tr.wheels[1].x) / 2;
       // look from the middle of the river so both cliffs and the broken bridge frame the wreck
-      game.failCam.set(L.gap / 2 + (game.wreckX - L.gap / 2) * 0.3, WATER_Y + 6.5, 15.5);
+      game.failLookY = Math.max(WATER_Y + 5, (tr.wheels[0].y + tr.wheels[1].y) / 2 - 1.5);
+      game.failCam.set(L.gap / 2 + (game.wreckX - L.gap / 2) * 0.3, game.failLookY + 1.5, 15.5);
       game.failLookX = (game.wreckX + L.gap / 2) / 2;
       setView('third', 1.6);
     }
@@ -591,6 +598,23 @@ function updateDrive(dt) {
     if (input.xrHeld(5)) { game.holdBack += dt; if (game.holdBack > 0.6) { game.holdBack = 0; rebuild(); } } else game.holdBack = 0;
     if (input.xrDown(4)) audio.honk();
   }
+}
+
+// Bridge-only events (also used while the bridge settles before the drive starts).
+function bridgeEvent(ev) {
+  if (ev.type === 'break') {
+    audio.snap(ev.nth < 6 ? 1 : 0.55);
+    for (const z of [-1, 1]) particles.sparks(ev.x, ev.y, z * DECK_W / 2, 9);
+    particles.dust(ev.x, ev.y, 0, 5, 0xd8d4c8, 3);
+    input.pulseAll(0.9, 90);
+    return true;
+  }
+  if (ev.type === 'plop') {
+    const z = (Math.random() < 0.5 ? -1 : 1) * DECK_W / 2;
+    particles.plop(ev.x, z); ripples.add(ev.x, z, 3, 1.6); audio.plop();
+    return true;
+  }
+  return false;
 }
 
 function drawSim() {
@@ -624,8 +648,8 @@ function desktopCamera(dt) {
     Q.setFromEuler(_e1.set(-0.15, 0, 0, 'YXZ'));
   } else if (game.view === 'third') {
     P.set(clamp(game.failCam.x + Math.sin(t * 0.13) * 1.8, 3.5, game.level.gap - 3.5), game.failCam.y + 0.35 * Math.sin(t * 0.2), game.failCam.z);
-    _v1.set(game.failLookX, WATER_Y + 5, 0);
-    Q.setFromRotationMatrix(new THREE.Matrix4().lookAt(P, _v1, Y));
+    _v1.set(game.failLookX, game.failLookY, 0);
+    Q.setFromRotationMatrix(_m4.lookAt(P, _v1, Y));
   } else {
     const tp = game.truck.group.position;
     if (game.camMode === 'cinematic') {
@@ -635,13 +659,13 @@ function desktopCamera(dt) {
       cam.chase.x = damp(cam.chase.x, _v1.x, 2.2, dt); cam.chase.y = damp(cam.chase.y, _v1.y, 1.6, dt); cam.chase.z = damp(cam.chase.z, _v1.z, 2, dt);
       cam.chaseLook.x = damp(cam.chaseLook.x, _v2.x, 3, dt); cam.chaseLook.y = damp(cam.chaseLook.y, _v2.y, 2.2, dt);
       P.copy(cam.chase);
-      Q.setFromRotationMatrix(new THREE.Matrix4().lookAt(P, cam.chaseLook, Y));
+      Q.setFromRotationMatrix(_m4.lookAt(P, cam.chaseLook, Y));
     } else {
       // on a flat screen the camera pitches with the cab; in VR the horizon stays level (see xrCamera)
       smoothSeat(dt);
       P.copy(cam.seat);
       cam.pitch = damp(cam.pitch || 0, game.truck.group.rotation.x, 35, dt);
-      Q.setFromEuler(_e1.set(cam.pitch - 0.13 + cam.lookPitch, truckYaw() + cam.lookYaw, 0, 'YXZ'));
+      Q.setFromEuler(_e1.set(cam.pitch - 0.19 + cam.lookPitch, truckYaw() + cam.lookYaw, 0, 'YXZ'));
     }
   }
   // free look while driving: drag with the mouse, eases back on release
@@ -670,7 +694,12 @@ function smoothSeat(dt) {
 function xrCamera(dt) {
   if (game.view === 'cockpit' && game.truck && game.sim) {
     smoothSeat(dt);
-    player.apply(cam.seat, truckYaw());
+    // Driving: the horizon stays level for comfort. Falling: the view follows the cab, nose down,
+    // so the player sees the water coming.
+    const tr = game.sim.truck;
+    const falling = tr.inWater || (tr.airborne && tr.airT > 0.15);
+    cam.fallK = damp(cam.fallK || 0, falling ? 1 : 0, falling ? 5 : 3, dt);
+    player.apply(cam.seat, truckYaw(), cam.fallK > 0.002 ? game.truck.group.rotation.x * cam.fallK : 0);
   }
 }
 
@@ -735,7 +764,11 @@ function update(dt) {
   tweens.update(dt);
 
   if (game.sim) {
-    if (game.state === 'launch') { game.sim.advance(dt, { drive: 0, brake: 1 }); game.sim.events.length = 0; poseTruck(); }
+    if (game.state === 'launch') {
+      game.sim.advance(dt, { drive: 0, brake: 1 });
+      for (const ev of game.sim.events) bridgeEvent(ev);      // a bridge can already fail under its own weight
+      game.sim.events.length = 0; poseTruck();
+    }
     else updateDrive(dt);
   }
   if (game.sim) drawSim(); else builder.draw(game.extrude);
@@ -799,10 +832,12 @@ async function enterVR() {
   let session;
   try {
     renderer.xr.setReferenceSpaceType('local-floor');
+    game.xrLocal = false;
     session = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'], optionalFeatures: ['bounded-floor', 'layers'] });
   } catch (e) {
     // very old runtimes: fall back to a seated "local" space
     renderer.xr.setReferenceSpaceType('local');
+    game.xrLocal = true;
     session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['layers'] });
   }
   await renderer.xr.setSession(session);
@@ -854,6 +889,7 @@ const api = window.__game = {
   title: gotoTitle, start: startBuild, tryIt, rebuild, retry, next: nextLevel, setTool, toggleCam, enterVR,
   load(which) { builder.pushHistory(); builder.load(which === 'strong' ? strongDesign(game.level) : which === 'weak' ? weakDesign(game.level) : which, true); },
   autopilot(on) { game.autopilot = on; },
+  designs: { strong: strongDesign, weak: weakDesign },
   setCam(mode) { if (game.camMode !== mode) toggleCam(); },
   internals: { game, builder, input, renderer, scene, camera, rig, world, player, cam, ui, titlePanel, toolbar, resultPanel, audio, fx },
 };

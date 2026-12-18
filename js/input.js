@@ -175,9 +175,11 @@ export class Input {
     if (this.presenting) {
       let L = null, R = null;
       for (const c of this.xr) { if (!c.src) continue; if (c.hand === 'left') L = c; else if (c.hand === 'right') R = c; }
-      if (R) gas = Math.max(gas, R.trig);
-      if (L) brake = Math.max(brake, L.trig);
-      if (!L && !R) for (const c of this.xr) if (c.src) gas = Math.max(gas, c.trig);
+      if (L && R) { gas = Math.max(gas, R.trig); brake = Math.max(brake, L.trig, L.sq > 0.5 ? L.sq : 0); }
+      else {
+        // only one controller: its trigger is the gas and its grip is the brake
+        for (const c of this.xr) if (c.src) { gas = Math.max(gas, c.trig); brake = Math.max(brake, c.sq); }
+      }
       let stick = 0;
       for (const c of this.xr) if (c.src && Math.abs(c.stickX) > Math.abs(stick)) stick = c.stickX;
       if (Math.abs(stick) > 0.18) { steer = clamp((stick - Math.sign(stick) * 0.18) / 0.82, -1, 1); mode = 'stick'; }
@@ -191,7 +193,7 @@ export class Input {
 
   // Steering-wheel style: the angle of the line between the two hands (or one controller's roll).
   tilt(L, R) {
-    const DEAD = 0.07, FULL = 0.62;   // radians (4 deg dead zone, 35 deg for full lock)
+    const DEAD = 0.12, FULL = 0.66;   // radians (7 deg dead zone, 38 deg for full lock)
     let ang = null;
     if (L && R && L.grip.visible && R.grip.visible) {
       _v.copy(R.grip.position).sub(L.grip.position);       // rig-local

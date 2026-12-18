@@ -258,7 +258,8 @@ export class World {
   setLevel(level, index) {
     if (this.levelGroup) {
       this.scene.remove(this.levelGroup);
-      this.levelGroup.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+      const shared = vcMaterial();
+      this.levelGroup.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material && o.material !== shared) o.material.dispose(); });
     }
     const g = this.levelGroup = new THREE.Group();
     const gap = level.gap;

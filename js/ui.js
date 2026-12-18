@@ -131,7 +131,8 @@ export class UI {
 
   // pointers: [{ active, origin, dir, justPressed, ui, hitDist }]
   update(dt, pointers) {
-    const hoveredNow = new Set();
+    const hoveredNow = this._hov || (this._hov = new Set());
+    hoveredNow.clear();
     for (const p of pointers) {
       p.ui = null; p.uiDist = Infinity; p.uiPanel = false;
       if (!p.active) continue;

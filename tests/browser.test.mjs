@@ -122,9 +122,39 @@ const info = page => page.evaluate(() => window.__game.info);
   });
   check('desktop: budget cannot be exceeded', over.cost <= over.budget, `$${over.cost} of $${over.budget}`);
 
+  // members never lie on top of each other: a straight two-cell member over a joint is cut in
+  // two, and a joint placed on the middle of a two-cell member cuts it
+  const cut = await page.evaluate(() => {
+    const b = __game.internals.builder; b.clear();
+    for (let k = 0; k < 4; k++) b.addMember(k, 0, k + 1, 0, 'road', true);          // 4 unit deck members
+    b.addMember(0, 0, 2, 0, 'road', true); b.addMember(2, 0, 4, 0, 'steel', true);    // laid over them: nothing new
+    const a = b.members.length, costA = b.cost;
+    b.addMember(4, 0, 6, 0, 'road', true);                                           // one 4 m member
+    b.addMember(5, 0, 5, 1, 'steel', true);                                          // a post on its middle cuts it
+    const key = m => [m.i1, m.j1, m.i2, m.j2].join(',');
+    const halves = b.members.filter(m => m.type === 'road' && m.j1 === 0 && m.j2 === 0 && Math.min(m.i1, m.i2) >= 4).map(key).sort();
+    b.load({ members: [[0, 0, 1, 0, 'road'], [1, 0, 2, 0, 'road'], [0, 0, 2, 0, 'road'], [0, 0, 2, 0, 'steel']] }, false);
+    return { a, costA, halves, loaded: b.members.length };
+  });
+  check('desktop: a member laid over two others adds nothing', cut.a === 4 && cut.costA === 4 * 360, `${cut.a} members, $${cut.costA}`);
+  check('desktop: a joint on the middle of a long member cuts it in two', cut.halves.length === 2, cut.halves.join(' | '));
+  check('desktop: a loaded design cannot stack members', cut.loaded === 2, `${cut.loaded} members`);
+
+  // the bridge from the bug report: a bare deck of eight road members must not carry the truck
+  await page.evaluate(() => {
+    const b = __game.internals.builder; b.clear();
+    for (let k = 0; k < 8; k++) b.addMember(k, 0, k + 1, 0, 'road', true);
+    __game.autopilot(true); __game.tryIt();
+  });
+  for (let k = 0; k < 80; k++) { await step(page, 0.25); const q = await info(page); if (q.inWater || q.finished) break; }
+  i = await info(page);
+  check('desktop: a bare deck with no truss does not carry the truck', i.inWater && !i.finished && i.broken > 0, `${i.broken} members broke, cost $${i.cost}`);
+  await page.evaluate(() => { __game.autopilot(false); __game.rebuild(); }); await step(page, 1.5);
+
   // sample bridge for the build screenshot
   await page.evaluate(() => { __game.internals.builder.clear(); __game.load('strong'); });
   await page.mouse.move(640, 250); await step(page, 3.2);
+  const strongCount = (await info(page)).members;
   await shot(page, '03-build-sample-bridge');
 
   // "Try it" via the toolbar button
@@ -166,10 +196,12 @@ const info = page => page.evaluate(() => window.__game.info);
   await page.mouse.move(p.x, p.y); await step(page, 0.15);
   await page.mouse.down(); await step(page, 0.05); await page.mouse.up(); await step(page, 1.5);
   i = await info(page);
-  check('desktop: Rebuild returns to build mode with the design kept', i.state === 'build' && i.members === 29, `${i.members} members`);
+  check('desktop: Rebuild returns to build mode with the design kept', i.state === 'build' && i.members === strongCount, `${i.members} members`);
+  check('desktop: autopilot is switched off again in build mode', !(await page.evaluate(() => __game.internals.game.autopilot)));
   await page.evaluate(() => { __game.load('weak'); });
   await step(page, 0.6);
-  await page.keyboard.press('Enter'); await step(page, 3.6);
+  await page.keyboard.press('Enter'); await step(page, 0.2);
+  await page.evaluate(() => __game.autopilot(true)); await step(page, 3.4);
   for (let k = 0; k < 80 && (await info(page)).truckX < 3.0; k++) await step(page, 0.1);
   await shot(page, '08-weak-bridge-sagging');
   for (let k = 0; k < 100 && !(await info(page)).inWater; k++) await step(page, 0.05);
