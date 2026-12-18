@@ -1,0 +1,416 @@
+// Headless browser test (Playwright). Serves the project, plays through the game on desktop
+// and in an emulated Quest 3 WebXR session, checks for console errors and saves screenshots.
+//
+//   npm i -D playwright iwer      (one time; iwer = Meta's Immersive Web Emulation Runtime)
+//   node tests/browser.test.mjs   (set CHROME=/path/to/chrome to use an installed browser)
+//
+// Screenshots are written to tests/out/.
+import { chromium } from 'playwright';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const OUT = path.join(ROOT, 'tests', 'out');
+fs.mkdirSync(OUT, { recursive: true });
+const PORT = 8787;
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.md': 'text/plain' };
+
+const server = http.createServer((req, res) => {
+  let p = decodeURIComponent(req.url.split('?')[0]);
+  if (p.endsWith('/')) p += 'index.html';
+  const f = path.join(ROOT, p);
+  if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); res.end('not found'); return; }
+  res.writeHead(200, { 'content-type': MIME[path.extname(f)] || 'application/octet-stream' });
+  fs.createReadStream(f).pipe(res);
+});
+await new Promise(r => server.listen(PORT, r));
+const URL0 = `http://localhost:${PORT}/`;
+
+let fails = 0;
+const results = [];
+const check = (name, ok, info = '') => { results.push([ok, name, info]); console.log((ok ? 'PASS ' : 'FAIL ') + name + (info ? '  ' + info : '')); if (!ok) fails++; };
+
+const browser = await chromium.launch({
+  headless: true,
+  executablePath: process.env.CHROME || undefined,
+  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl',
+    '--autoplay-policy=no-user-gesture-required', '--disable-background-networking', '--disable-sync', '--no-first-run', '--disable-component-update'],
+});
+
+function watch(page, label) {
+  const errs = [];
+  page.on('console', m => {
+    const t = m.text();
+    if (m.type() === 'error') errs.push(`[${label}] console.error: ${t}`);
+    else if (m.type() === 'warning' && !/GPU stall|ReadPixels|GL Driver Message/i.test(t)) errs.push(`[${label}] console.warn: ${t}`);
+  });
+  page.on('pageerror', e => errs.push(`[${label}] pageerror: ${e.message}`));
+  page.on('requestfailed', r => errs.push(`[${label}] request failed: ${r.url()}`));
+  page.on('response', r => { if (r.status() >= 400) errs.push(`[${label}] HTTP ${r.status()}: ${r.url()}`); });
+  return errs;
+}
+const shot = async (page, name) => {
+  await page.evaluate(() => window.__game.render());
+  await page.waitForTimeout(120);
+  await page.screenshot({ path: path.join(OUT, name + '.png') });
+};
+// screen position of a world point / of a UI button
+const screenOf = (page, expr) => page.evaluate(`(() => { const I = __game.internals; const v = (${expr}); v.project(I.camera); return { x: (v.x + 1) / 2 * innerWidth, y: (1 - v.y) / 2 * innerHeight }; })()`);
+const V = (x, y, z) => `new I.camera.position.constructor(${x}, ${y}, ${z})`;
+const btn = (panel, i) => `I.${panel}.buttons[${i}].mesh.getWorldPosition(new I.camera.position.constructor())`;
+const step = (page, s) => page.evaluate(s => window.__game.step(s), s);
+const info = page => page.evaluate(() => window.__game.info);
+
+// =====================================================================================
+// 1. Desktop play-through (game stepped manually so software rendering does not slow it down)
+// =====================================================================================
+{
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errs = watch(page, 'desktop');
+  await page.goto(URL0 + '?manual=1');
+  await page.waitForFunction(() => window.__game && window.__game.state === 'title', null, { timeout: 30000 });
+  await page.evaluate(() => { try { localStorage.clear(); } catch (e) {} });
+  await page.reload();
+  await page.waitForFunction(() => window.__game && window.__game.state === 'title', null, { timeout: 30000 });
+  await step(page, 1.5);
+  await shot(page, '01-title');
+
+  // click "Start" with the real mouse
+  let p = await screenOf(page, btn('titlePanel', 0));
+  await page.mouse.move(p.x, p.y); await step(page, 0.2);
+  const hovered = await page.evaluate(() => __game.internals.titlePanel.buttons[0].hovered);
+  check('desktop: mouse ray hovers the Start button', hovered);
+  await page.mouse.down(); await step(page, 0.05); await page.mouse.up(); await step(page, 1.6);
+  check('desktop: Start opens build mode', (await info(page)).state === 'build');
+  const audioState = await page.evaluate(() => __game.internals.audio.ctx ? __game.internals.audio.ctx.state : 'none');
+  check('desktop: Web Audio started after the first click', audioState === 'running', audioState);
+
+  // draw two members with the mouse: anchor (0,0) -> (2,0) road, then (2,0) -> (2,2) steel
+  const drag = async (x1, y1, x2, y2) => {
+    const a = await screenOf(page, V(x1, y1, 2.3)), b = await screenOf(page, V(x2, y2, 2.3));
+    await page.mouse.move(a.x, a.y); await step(page, 0.1);
+    await page.mouse.down(); await step(page, 0.1);
+    await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 3 }); await step(page, 0.1);
+    await page.mouse.move(b.x, b.y, { steps: 3 }); await step(page, 0.1);
+  };
+  await drag(0, 0, 2, 0);
+  await shot(page, '02-build-dragging');
+  await page.mouse.up(); await step(page, 0.4);
+  check('desktop: dragging joint to joint adds a road member', (await info(page)).members === 1);
+  await page.keyboard.press('Digit2'); await step(page, 0.1);
+  await drag(2, 0, 2, 2); await page.mouse.up(); await step(page, 0.3);
+  let i = await info(page);
+  check('desktop: steel member added and cost updated', i.members === 2 && i.cost === 360 + 180, `cost $${i.cost}`);
+  // too long is rejected
+  await drag(0, 0, 6, 2); await page.mouse.up(); await step(page, 0.3);
+  check('desktop: over-long member is rejected', (await info(page)).members === 2);
+  // right-click deletes, Z undoes
+  p = await screenOf(page, V(2, 1, 2.3));
+  await page.mouse.move(p.x, p.y); await step(page, 0.1);
+  await page.mouse.down({ button: 'right' }); await step(page, 0.1); await page.mouse.up({ button: 'right' }); await step(page, 0.2);
+  check('desktop: right-click deletes a member', (await info(page)).members === 1);
+  await page.keyboard.press('KeyZ'); await step(page, 0.2);
+  check('desktop: undo restores it', (await info(page)).members === 2);
+  // budget cannot be exceeded
+  const over = await page.evaluate(() => {
+    const b = __game.internals.builder; let added = 0;
+    for (let k = 0; k < 400; k++) { const i = k % 9, j = 1 + (k % 3); if (b.addMember(i, j, i + 1, j + (k % 2), 'road', true)) added++; }
+    return { cost: b.cost, budget: b.level.budget, added };
+  });
+  check('desktop: budget cannot be exceeded', over.cost <= over.budget, `$${over.cost} of $${over.budget}`);
+
+  // sample bridge for the build screenshot
+  await page.evaluate(() => { __game.internals.builder.clear(); __game.load('strong'); });
+  await page.mouse.move(640, 250); await step(page, 3.2);
+  await shot(page, '03-build-sample-bridge');
+
+  // "Try it" via the toolbar button
+  p = await screenOf(page, btn('toolbar', 7));
+  await page.mouse.move(p.x, p.y); await step(page, 0.15);
+  await page.mouse.down(); await step(page, 0.05); await page.mouse.up(); await step(page, 0.9);
+  check('desktop: Try it starts the extrusion', (await info(page)).state === 'launch');
+  await shot(page, '04-extruding');
+  await step(page, 3.0);
+  i = await info(page);
+  check('desktop: player is placed in the cockpit', i.state === 'drive' && i.view === 'cockpit');
+
+  // drive with the keyboard: W, then steer
+  await page.mouse.move(640, 200);
+  await page.keyboard.down('KeyW'); await step(page, 2.4);
+  const x1 = (await info(page)).truckX;
+  check('desktop: W accelerates the truck', x1 > -5 && (await info(page)).speed > 2, `x=${x1.toFixed(1)} m`);
+  await page.keyboard.down('KeyD'); await step(page, 0.5); await page.keyboard.up('KeyD');
+  const z1 = await page.evaluate(() => __game.internals.game.z);
+  check('desktop: D steers right', z1 > 0.02, `z=${z1.toFixed(2)} m`);
+  await page.keyboard.down('KeyA'); await step(page, 0.45); await page.keyboard.up('KeyA');
+  await page.keyboard.up('KeyW');
+  await page.evaluate(() => __game.autopilot(true));
+  for (let k = 0; k < 40 && (await info(page)).truckX < 9.5; k++) await step(page, 0.1);
+  await shot(page, '05-drive-cockpit');
+  const gauge = await page.evaluate(() => __game.internals.game.truck.cluster.key);
+  check('desktop: speedometer and stress gauge are live', /^\d+:\d+$/.test(gauge) && !gauge.startsWith('0:'), gauge);
+  await page.keyboard.press('KeyC'); await step(page, 1.3);
+  await shot(page, '06-drive-cinematic');
+  await page.keyboard.press('KeyC');
+  for (let k = 0; k < 120 && !(await info(page)).panel; k++) await step(page, 0.25);
+  await step(page, 0.6);
+  i = await info(page);
+  check('desktop: strong bridge -> success panel', i.success && i.panel && i.broken === 0, `max stress ${(i.maxStress * 100).toFixed(0)}%`);
+  await shot(page, '07-success');
+
+  // Rebuild keeps the design; then the weak bridge must fail
+  p = await screenOf(page, btn('resultPanel', 1));
+  await page.mouse.move(p.x, p.y); await step(page, 0.15);
+  await page.mouse.down(); await step(page, 0.05); await page.mouse.up(); await step(page, 1.5);
+  i = await info(page);
+  check('desktop: Rebuild returns to build mode with the design kept', i.state === 'build' && i.members === 29, `${i.members} members`);
+  await page.evaluate(() => { __game.load('weak'); });
+  await step(page, 0.6);
+  await page.keyboard.press('Enter'); await step(page, 3.6);
+  for (let k = 0; k < 80 && (await info(page)).truckX < 3.0; k++) await step(page, 0.1);
+  await shot(page, '08-weak-bridge-sagging');
+  for (let k = 0; k < 100 && !(await info(page)).inWater; k++) await step(page, 0.05);
+  i = await info(page);
+  check('desktop: weak bridge breaks and the truck falls in the river', i.inWater && i.broken > 0, `${i.broken} members broke`);
+  await step(page, 0.25);
+  await shot(page, '09-splash-first-person');
+  await step(page, 2.6);
+  i = await info(page);
+  check('desktop: third-person view about 1 s after the splash', i.view === 'third');
+  await shot(page, '10-fail-third-person');
+  await step(page, 1.2);
+  check('desktop: "Failed" panel is shown', (await info(page)).panel);
+  await shot(page, '11-fail-panel');
+
+  // Retry re-runs the same bridge; Next level works from a success
+  await page.evaluate(() => { __game.autopilot(false); __game.retry(); }); await step(page, 1.5);
+  i = await info(page);
+  check('desktop: Retry puts the truck back at the start', i.state === 'drive' && i.truckX < -6 && !i.inWater && i.broken === 0, `x=${i.truckX.toFixed(1)} m`);
+  for (let L = 1; L < 3; L++) {
+    await page.evaluate(L => { __game.start(L); }, L); await step(page, 1.0);
+    await page.evaluate(() => __game.load('strong')); await step(page, 1.4);
+    await shot(page, `12-level${L + 1}-build`);
+    await page.evaluate(() => { __game.autopilot(true); __game.tryIt(); }); await step(page, 5);
+    await page.evaluate(() => __game.setCam('cinematic'));
+    for (let k = 0; k < 60 && (await info(page)).truckX < (L === 1 ? 12 : 17); k++) await step(page, 0.2);
+    await step(page, 0.8);
+    await shot(page, `13-level${L + 1}-cinematic`);
+    await page.evaluate(() => __game.setCam('cockpit'));
+  }
+  await page.evaluate(() => __game.title()); await step(page, 1.5);
+  i = await info(page);
+  check('desktop: draw calls stay low', i.drawCalls < 120, `${i.drawCalls} draw calls, ${i.tris} triangles (title view, with shadows)`);
+  check('desktop: no console errors', errs.length === 0, errs.slice(0, 6).join(' | '));
+  await page.close();
+}
+
+// =====================================================================================
+// 2. Hidden self-test hook: ?test=1
+// =====================================================================================
+{
+  const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
+  const errs = watch(page, 'selftest');
+  await page.goto(URL0 + '?test=1');
+  await page.waitForFunction(() => window.__testResults && window.__testResults.done, null, { timeout: 240000 });
+  const r = await page.evaluate(() => window.__testResults);
+  for (const row of r.rows) check(`?test=1: level ${row.level} ${row.design} bridge ${row.design === 'strong' ? 'holds' : 'fails'}`, row.ok, `max stress ${row.maxStress}%, broken ${row.broken}, cost $${row.cost}`);
+  check('?test=1: overall result', r.pass && !r.error, r.error || '');
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(OUT, '14-selftest-report.png') });
+  check('?test=1: no console errors', errs.length === 0, errs.slice(0, 6).join(' | '));
+  await page.close();
+}
+
+// =====================================================================================
+// 3. Emulated Quest 3 WebXR session (iwer): local-floor, XRInputSource + gamepad input
+// =====================================================================================
+{
+  let iwerSrc = null;
+  try { iwerSrc = fs.readFileSync(createRequire(import.meta.url).resolve('iwer/build/iwer.min.js'), 'utf8'); }
+  catch (e) { console.log('SKIP  WebXR emulation (npm i -D iwer to enable)'); }
+  if (iwerSrc) {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 640 } });
+    const errs = watch(page, 'webxr');
+    await page.addInitScript(iwerSrc + `;
+      (() => {
+        const d = new IWER.XRDevice(IWER.metaQuest3, { stereoEnabled: true });
+        d.installRuntime({ forceInstall: true });   // headless Chrome exposes navigator.xr without a device
+        d.position.set(0.2, 1.62, 0.1);                 // standing a little off-centre in the room
+        d.controllers.left.position.set(-0.05, 1.25, -0.25);
+        d.controllers.right.position.set(0.45, 1.25, -0.25);
+        window.__xr = d;
+      })();`);
+    await page.goto(URL0);
+    await page.waitForFunction(() => window.__game && window.__game.state === 'title', null, { timeout: 30000 });
+    const ua = await page.evaluate(() => navigator.userAgent);
+    check('webxr: emulating the Quest 3 browser', /Quest 3/.test(ua));
+    await page.waitForSelector('#btn-vr', { state: 'visible', timeout: 10000 });
+    await page.click('#btn-vr');
+    await page.waitForFunction(() => window.__game.info.xr, null, { timeout: 20000 });
+    const frames = async n => { const f0 = await page.evaluate(() => __game.internals.game.frame); await page.waitForFunction(([f0, n]) => __game.internals.game.frame >= f0 + n, [f0, n], { timeout: 60000 }); };
+    await frames(8);
+
+    const xr = await page.evaluate(() => {
+      const I = __game.internals, s = I.renderer.xr.getSession();
+      const wp = I.camera.getWorldPosition(new I.camera.position.constructor());
+      return {
+        refSpace: !!I.renderer.xr.getReferenceSpace(),
+        features: s.enabledFeatures ? Array.from(s.enabledFeatures) : null,
+        sources: Array.from(s.inputSources).map(x => ({ hand: x.handedness, mode: x.targetRayMode, profiles: x.profiles, buttons: x.gamepad ? x.gamepad.buttons.length : 0, axes: x.gamepad ? x.gamepad.axes.length : 0, mapping: x.gamepad ? x.gamepad.mapping : '' })),
+        hands: I.input.xr.map(c => c.hand),
+        head: [wp.x, wp.y, wp.z], platform: [I.world.platform.x, I.world.platform.y, I.world.platform.z],
+        shadows: I.renderer.shadowMap.enabled, rates: s.supportedFrameRates ? Array.from(s.supportedFrameRates) : null, rate: s.frameRate,
+      };
+    });
+    check('webxr: immersive-vr session with a reference space', xr.refSpace);
+    check('webxr: local-floor reference space granted', !xr.features || xr.features.includes('local-floor'), JSON.stringify(xr.features));
+    check('webxr: two tracked-pointer XRInputSources with xr-standard gamepads',
+      xr.sources.length === 2 && xr.sources.every(s => s.mode === 'tracked-pointer' && s.buttons >= 6 && s.axes >= 4 && s.mapping === 'xr-standard'), JSON.stringify(xr.sources.map(s => [s.hand, s.buttons, s.axes, s.profiles[0]])));
+    check('webxr: both hands recognised', xr.hands.includes('left') && xr.hands.includes('right'));
+    check('webxr: head is at standing height above the platform floor', Math.abs(xr.head[1] - 1.62) < 0.05, `y=${xr.head[1].toFixed(2)} m`);
+    check('webxr: player is centred on the platform wherever they stand in the room', Math.abs(xr.head[0] - xr.platform[0]) < 0.05 && Math.abs(xr.head[2] - xr.platform[2]) < 0.05);
+    check('webxr: shadows disabled on Quest (performance)', xr.shadows === false);
+    check('webxr: target frame rate requested', !xr.rates || xr.rate === 90 || xr.rate === 72, `rate ${xr.rate}, supported ${xr.rates}`);
+    await page.screenshot({ path: path.join(OUT, '20-vr-title.png') });
+
+    // aim a controller ray at a world point (the emulator's pose is in room space)
+    const aim = async (hand, target) => {
+      for (let pass = 0; pass < 3; pass++) {
+        await page.evaluate(async ([hand, expr, pass]) => {
+          const THREE = await import('three');
+          const I = __game.internals, c = window.__xr.controllers[hand];
+          I.rig.updateMatrixWorld(true);
+          const t = I.rig.worldToLocal((new Function('I', 'return ' + expr))(I));
+          const k = I.input.xr.find(x => x.hand === hand);
+          if (pass === 0) {
+            const m = new THREE.Matrix4().lookAt(new THREE.Vector3(c.position.x, c.position.y, c.position.z), t, new THREE.Vector3(0, 1, 0));
+            const q = new THREE.Quaternion().setFromRotationMatrix(m);
+            c.quaternion.set(q.x, q.y, q.z, q.w);
+          } else {
+            // correct for the grip -> target-ray offset using the ray the game actually sees
+            const o = I.rig.worldToLocal(k.ptr.origin.clone());
+            const want = t.clone().sub(o).normalize();
+            const have = k.ptr.dir.clone().transformDirection(new THREE.Matrix4().copy(I.rig.matrixWorld).invert());
+            const dq = new THREE.Quaternion().setFromUnitVectors(have, want);
+            const q = dq.multiply(new THREE.Quaternion(c.quaternion.x, c.quaternion.y, c.quaternion.z, c.quaternion.w));
+            c.quaternion.set(q.x, q.y, q.z, q.w);
+          }
+        }, [hand, target, pass]);
+        await frames(3);
+      }
+    };
+    const trigger = async (hand, v, id = 'trigger') => { await page.evaluate(([hand, v, id]) => window.__xr.controllers[hand].updateButtonValue(id, v), [hand, v, id]); await frames(4); };
+
+    // Start with the right trigger
+    await aim('right', btn('titlePanel', 0));
+    check('webxr: controller ray hovers the Start button', await page.evaluate(() => __game.internals.titlePanel.buttons[0].hovered));
+    await trigger('right', 1); await trigger('right', 0);
+    await frames(6);
+    check('webxr: trigger on Start opens build mode', (await info(page)).state === 'build');
+    await page.evaluate(() => __game.step(1.2));
+    await frames(3);
+
+    // draw a member with the ray: anchor (0,0) -> (2,0)
+    await aim('right', V(0, 0, 2.3));
+    await trigger('right', 1);
+    await aim('right', V(2, 0, 2.3));
+    await page.screenshot({ path: path.join(OUT, '21-vr-build-drawing.png') });
+    await trigger('right', 0);
+    check('webxr: trigger-drag on the grid adds a member', (await info(page)).members === 1);
+    await aim('left', V(1, 0, 2.3));
+    await trigger('left', 1, 'squeeze'); await trigger('left', 0, 'squeeze');
+    check('webxr: grip deletes the member under the ray', (await info(page)).members === 0);
+
+    await page.evaluate(() => { __game.load('strong'); __game.step(1.0); });
+    await aim('right', btn('toolbar', 7));
+    await page.screenshot({ path: path.join(OUT, '22-vr-build-sample-bridge.png') });
+    await trigger('right', 1); await trigger('right', 0);
+    check('webxr: trigger on Try it launches', (await info(page)).state === 'launch');
+    await page.evaluate(() => __game.step(2.6));
+    await frames(6);
+    await page.evaluate(() => __game.step(1.0));
+    await frames(4);
+    let i = await info(page);
+    check('webxr: player is seated in the cockpit', i.state === 'drive' && i.view === 'cockpit');
+    const seat = await page.evaluate(() => {
+      const I = __game.internals, g = I.game, V3 = I.camera.position.constructor;
+      const head = I.camera.getWorldPosition(new V3());
+      const eye = g.truck.seatEye.clone().applyMatrix4(g.truck.group.matrixWorld);
+      const fwd = I.camera.getWorldDirection(new V3());
+      return { d: head.distanceTo(eye), fx: fwd.x, up: new V3(0, 1, 0).applyQuaternion(I.camera.getWorldQuaternion(I.rig.quaternion.clone())).y };
+    });
+    check('webxr: head is at the driver seat, facing down the road, horizon level', seat.d < 0.12 && seat.fx > 0.9 && seat.up > 0.995, `offset ${seat.d.toFixed(3)} m`);
+
+    // controls: right trigger = gas, left trigger = brake, tilt = steering, thumbstick = steering
+    const c0 = await page.evaluate(() => __game.internals.input.drive());
+    await trigger('right', 0.8);
+    const c1 = await page.evaluate(() => __game.internals.input.drive());
+    check('webxr: right trigger is the gas (analog)', c0.gas === 0 && Math.abs(c1.gas - 0.8) < 0.05, `gas ${c1.gas.toFixed(2)}`);
+    await trigger('left', 0.6);
+    const c2 = await page.evaluate(() => __game.internals.input.drive());
+    check('webxr: left trigger is the brake (analog)', Math.abs(c2.brake - 0.6) < 0.05, `brake ${c2.brake.toFixed(2)}`);
+    await trigger('left', 0);
+    await page.evaluate(() => { const d = window.__xr; d.controllers.left.position.set(-0.05, 1.33, -0.3); d.controllers.right.position.set(0.45, 1.13, -0.3); });
+    await frames(4);
+    const c3 = await page.evaluate(() => __game.internals.input.drive());
+    check('webxr: tilting the hands like a wheel steers (right hand down = right)', c3.mode === 'tilt' && c3.steer > 0.3, `steer ${c3.steer.toFixed(2)}`);
+    await page.evaluate(() => { const d = window.__xr; d.controllers.left.position.set(-0.05, 1.25, -0.3); d.controllers.right.position.set(0.45, 1.25, -0.3); d.controllers.left.updateAxes('thumbstick', -0.9, 0); });
+    await frames(4);
+    const c4 = await page.evaluate(() => __game.internals.input.drive());
+    check('webxr: thumbstick steers', c4.mode === 'stick' && c4.steer < -0.5, `steer ${c4.steer.toFixed(2)}`);
+    await page.evaluate(() => window.__xr.controllers.left.updateAxes('thumbstick', 0, 0));
+    await trigger('right', 1);
+
+    // drive across with the trigger held
+    for (let k = 0; k < 30 && (await info(page)).truckX < 9; k++) { await page.evaluate(() => __game.step(0.3)); await frames(1); }
+    await frames(3);
+    await page.screenshot({ path: path.join(OUT, '23-vr-drive-cockpit.png') });
+    for (let k = 0; k < 60 && !(await info(page)).panel; k++) { await page.evaluate(() => __game.step(0.4)); await frames(1); }
+    await trigger('right', 0);
+    await frames(4);
+    i = await info(page);
+    check('webxr: driving with the trigger crosses the strong bridge', i.success && i.panel);
+    await page.screenshot({ path: path.join(OUT, '24-vr-success.png') });
+
+    // weak bridge -> splash -> third person
+    await aim('right', btn('resultPanel', 1));
+    await trigger('right', 1); await trigger('right', 0);
+    await page.evaluate(() => __game.step(0.6)); await frames(4);
+    check('webxr: Rebuild button works with the ray', (await info(page)).state === 'build');
+    await page.evaluate(() => { __game.load('weak'); __game.step(0.5); __game.tryIt(); __game.step(2.6); });
+    await frames(5);
+    await page.evaluate(() => __game.step(1.0)); await frames(3);
+    await trigger('right', 1);
+    for (let k = 0; k < 80 && !(await info(page)).inWater; k++) { await page.evaluate(() => __game.step(0.2)); await frames(1); }
+    await trigger('right', 0);
+    await page.evaluate(() => __game.step(1.2)); await frames(6);
+    await page.evaluate(() => __game.step(0.6)); await frames(4);
+    i = await info(page);
+    check('webxr: weak bridge fails and the view switches to third person', i.inWater && i.view === 'third');
+    const third = await page.evaluate(() => {
+      const I = __game.internals, V3 = I.camera.position.constructor;
+      const head = I.camera.getWorldPosition(new V3()), fwd = I.camera.getWorldDirection(new V3());
+      const to = new V3(I.game.wreckX, head.y, 0).sub(head).normalize();
+      return { dot: fwd.dot(to), up: new V3(0, 1, 0).applyQuaternion(I.rig.quaternion).y, fade: I.fx.fadeNow };
+    });
+    check('webxr: third-person viewpoint faces the wreck with a level horizon', third.dot > 0.9 && third.up > 0.999, `facing ${third.dot.toFixed(2)}`);
+    await page.evaluate(() => __game.step(1.5)); await frames(5);
+    await page.screenshot({ path: path.join(OUT, '25-vr-fail-third-person.png') });
+    check('webxr: "Failed" panel is shown in VR', (await info(page)).panel);
+
+    await page.evaluate(() => __game.internals.renderer.xr.getSession().end());
+    await page.waitForFunction(() => !window.__game.info.xr, null, { timeout: 15000 });
+    await page.waitForTimeout(500);
+    check('webxr: session ends cleanly back to desktop', !(await info(page)).xr);
+    check('webxr: no console errors', errs.length === 0, errs.slice(0, 6).join(' | '));
+    await page.close();
+  }
+}
+
+await browser.close();
+server.close();
+console.log(`\n${results.length - fails}/${results.length} checks passed. Screenshots: tests/out/`);
+process.exit(fails ? 1 : 0);

@@ -1,0 +1,305 @@
+// Procedural low-poly truck with a modelled cockpit (dashboard, live gauges, steering wheel,
+// mirrors, windshield frame). Local axes: forward = -Z, up = +Y, right = +X. Origin on the
+// ground, midway between the axles.
+import * as THREE from 'three';
+import { PAL, CSS } from './config.js';
+import { Parts, vcMaterial, TextPlane, FONT, clamp, damp, roundRect } from './util.js';
+import { WHEEL_R } from './physics.js';
+
+function slopedBox(w, h, d, dropFront) {
+  const g = new THREE.BoxGeometry(w, h, d);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) if (p.getZ(i) < 0 && p.getY(i) > 0) p.setY(i, p.getY(i) - dropFront);
+  return g;
+}
+
+function setUV(geo, u0, u1, v0, v1) {
+  const uv = geo.attributes.uv;
+  // PlaneGeometry vertex order: (-x,+y) (+x,+y) (-x,-y) (+x,-y)
+  uv.setXY(0, u0, v1); uv.setXY(1, u1, v1); uv.setXY(2, u0, v0); uv.setXY(3, u1, v0);
+  uv.needsUpdate = true;
+}
+
+function drawCluster(ctx, W, H, d) {
+  ctx.fillStyle = '#1d1f30'; roundRect(ctx, 0, 0, W, H, 26); ctx.fill();
+  const dial = (cx, cy, r, frac, label, value, arcColors) => {
+    const a0 = Math.PI * 0.8, a1 = Math.PI * 2.2;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = r * 0.13;
+    if (arcColors) {
+      const n = 24;
+      for (let i = 0; i < n; i++) {
+        const k = i / (n - 1);
+        ctx.strokeStyle = arcColors(k);
+        ctx.beginPath(); ctx.arc(cx, cy, r, a0 + (a1 - a0) * (i / n), a0 + (a1 - a0) * ((i + 1.15) / n)); ctx.stroke();
+      }
+    } else {
+      ctx.strokeStyle = '#4b4e6b';
+      ctx.beginPath(); ctx.arc(cx, cy, r, a0, a1); ctx.stroke();
+      ctx.strokeStyle = CSS.cream; ctx.lineWidth = r * 0.05;
+      for (let i = 0; i <= 6; i++) {
+        const a = a0 + (a1 - a0) * i / 6;
+        ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * r * 0.78, cy + Math.sin(a) * r * 0.78); ctx.lineTo(cx + Math.cos(a) * r * 0.9, cy + Math.sin(a) * r * 0.9); ctx.stroke();
+      }
+    }
+    const a = a0 + (a1 - a0) * clamp(frac, 0, 1);
+    ctx.strokeStyle = CSS.terracotta; ctx.lineWidth = r * 0.09;
+    ctx.beginPath(); ctx.moveTo(cx - Math.cos(a) * r * 0.12, cy - Math.sin(a) * r * 0.12); ctx.lineTo(cx + Math.cos(a) * r * 0.84, cy + Math.sin(a) * r * 0.84); ctx.stroke();
+    ctx.fillStyle = CSS.cream; ctx.beginPath(); ctx.arc(cx, cy, r * 0.1, 0, 7); ctx.fill();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `800 ${Math.round(r * 0.42)}px ${FONT}`; ctx.fillText(value, cx, cy + r * 0.52);
+    ctx.font = `600 ${Math.round(r * 0.2)}px ${FONT}`; ctx.fillStyle = CSS.muted; ctx.fillText(label, cx, cy + r * 0.86);
+  };
+  const r = H * 0.4;
+  dial(W * 0.27, H * 0.47, r, d.kmh / 60, 'km/h', String(Math.round(d.kmh)));
+  dial(W * 0.73, H * 0.47, r, d.stress, 'STRESS %', String(Math.round(d.stress * 100)),
+    k => (k < 0.5 ? '#6fbf8f' : k < 0.8 ? '#f2cc5f' : '#e5383b'));
+}
+
+function drawDisplay(ctx, W, H, d) {
+  ctx.fillStyle = '#1d1f30'; roundRect(ctx, 0, 0, W, H, 22); ctx.fill();
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  ctx.fillStyle = CSS.muted; ctx.font = `600 ${H * 0.13}px ${FONT}`;
+  ctx.fillText(d.title, W * 0.06, H * 0.17);
+  ctx.fillStyle = d.warn ? CSS.red : CSS.cream; ctx.font = `800 ${H * 0.22}px ${FONT}`;
+  ctx.fillText(d.line1, W * 0.06, H * 0.45);
+  ctx.fillStyle = CSS.sand; ctx.font = `600 ${H * 0.14}px ${FONT}`;
+  ctx.fillText(d.line2, W * 0.06, H * 0.73);
+  ctx.fillStyle = CSS.muted; ctx.font = `500 ${H * 0.105}px ${FONT}`;
+  ctx.fillText(d.hint, W * 0.06, H * 0.9);
+}
+
+export class Truck {
+  constructor(spec, mirrorTexture) {
+    this.spec = spec;
+    const wb = spec.wb, zf = -wb / 2, zr = wb / 2;
+    const C = spec.color;
+    const zc0 = zf + 0.45, zc1 = zc0 + 1.8, zcm = (zc0 + zc1) / 2;
+    this.group = new THREE.Group();
+    this.body = new THREE.Group();
+    this.group.add(this.body);
+    const P = new Parts();
+
+    // ---- chassis, hood, front ----
+    P.box(1.0, 0.22, wb + 2.7, 0, 0.8, 0.15, PAL.navyDark);
+    P.box(1.3, 0.5, 1.4, 0, 0.98, zf - 0.3, PAL.navyDark);
+    P.add(slopedBox(2.2, 0.5, 1.55, 0.2), C, Parts.mat(0, 1.4, zf - 0.325));
+    P.box(1.6, 0.42, 0.06, 0, 1.25, zf - 1.115, PAL.navyDark);
+    for (let i = 0; i < 4; i++) P.box(1.5, 0.035, 0.03, 0, 1.1 + i * 0.1, zf - 1.15, PAL.cream);
+    for (const s of [-1, 1]) P.box(0.26, 0.18, 0.06, s * 0.93, 1.27, zf - 1.12, 0xfff3c4);
+    P.box(2.34, 0.24, 0.26, 0, 0.74, zf - 1.2, PAL.cream);
+    for (const s of [-1, 1]) P.box(0.12, 0.3, 0.5, s * 1.05, 0.62, zcm, PAL.navyDark);   // steps
+
+    // ---- cab shell ----
+    P.box(2.2, 0.1, 1.8, 0, 0.9, zcm, PAL.navyDark);                      // floor
+    P.box(2.2, 0.76, 0.1, 0, 1.3, zc0, C);                                // firewall
+    for (const s of [-1, 1]) {
+      P.box(0.1, 0.92, 1.8, s * 1.1, 1.37, zcm, C);                       // door
+      P.box(0.04, 0.86, 1.7, s * 1.03, 1.38, zcm, PAL.navy);              // door liner
+      P.box(0.06, 0.05, 0.7, s * 1.0, 1.7, zcm + 0.2, PAL.navyDark);      // arm rest
+      P.box(0.1, 1.0, 0.1, s * 1.05, 2.27, zc0 + 0.02, C);                // A pillar
+      P.box(0.1, 1.0, 0.12, s * 1.05, 2.3, zc1 - 0.03, C);                // B pillar
+      P.box(0.08, 0.1, 1.8, s * 1.06, 2.74, zcm, C);                      // door top rail
+      P.box(0.5, 0.75, 0.1, s * 0.85, 2.3, zc1, C);                       // rear window sides
+    }
+    P.box(2.2, 0.16, 0.1, 0, 2.71, zc0, C);                               // windshield header
+    P.box(2.32, 0.1, 1.96, 0, 2.82, zcm - 0.02, C);                       // roof
+    P.box(2.08, 0.03, 1.7, 0, 2.755, zcm, PAL.cream);                     // roof liner
+    P.box(2.2, 1.05, 0.1, 0, 1.42, zc1, C);                               // back wall
+    P.box(2.2, 0.22, 0.1, 0, 2.68, zc1, C);
+    P.box(2.3, 0.06, 0.16, 0, 2.9, zc0 + 0.25, PAL.cream);                // roof marker bar
+    for (let i = -2; i <= 2; i++) P.box(0.12, 0.07, 0.1, i * 0.42, 2.95, zc0 + 0.25, 0xffc857);
+
+    // ---- dashboard ----
+    P.box(2.1, 0.32, 0.5, 0, 1.56, zc0 + 0.3, PAL.navy);
+    P.box(2.1, 0.03, 0.54, 0, 1.735, zc0 + 0.3, 0x50547a);
+    P.box(2.1, 0.035, 0.025, 0, 1.722, zc0 + 0.565, PAL.cream);
+    P.box(2.1, 0.5, 0.2, 0, 1.2, zc0 + 0.15, PAL.navyDark);
+    P.box(0.66, 0.24, 0.24, -0.5, 1.85, zc0 + 0.4, PAL.navyDark);         // binnacle
+    P.box(0.7, 0.025, 0.2, -0.5, 1.975, zc0 + 0.4, 0x50547a);
+    P.box(0.3, 0.1, 0.02, 0.42, 1.58, zc0 + 0.556, PAL.navyDark);         // radio
+    for (let i = 0; i < 3; i++) P.cyl(0.018, 0.018, 0.02, 8, 0.33 + i * 0.09, 1.49, zc0 + 0.556, PAL.cream, Math.PI / 2);
+    for (const x of [-0.95, 0.0, 0.95]) for (let i = 0; i < 3; i++) P.box(0.16, 0.012, 0.02, x, 1.6 + i * 0.03, zc0 + 0.556, PAL.navyDark);   // vents
+    P.box(0.5, 0.18, 0.02, 0.6, 1.36, zc0 + 0.256, PAL.navy);             // glove box
+    P.cyl(0.03, 0.03, 0.34, 6, -0.5, 1.6, zc0 + 0.6, PAL.navyDark, -1.15);   // steering column
+    // seats
+    for (const x of [-0.5, 0.5]) {
+      P.box(0.58, 0.14, 0.56, x, 1.22, zc0 + 1.15, 0x50547a);
+      P.box(0.58, 0.72, 0.14, x, 1.62, zc0 + 1.47, 0x50547a, -0.12);
+      P.box(0.3, 0.2, 0.1, x, 2.1, zc0 + 1.54, 0x50547a);
+      P.box(0.5, 0.3, 0.5, x, 1.02, zc0 + 1.15, PAL.navyDark);
+    }
+    // gear stick, mirror housing, visors
+    P.cyl(0.018, 0.018, 0.42, 6, 0.02, 1.15, zc0 + 0.78, PAL.cream, 0.25);
+    P.box(0.07, 0.07, 0.07, 0.02, 1.37, zc0 + 0.83, PAL.terracotta);
+    P.box(0.36, 0.11, 0.03, 0, 2.52, zc0 + 0.12, PAL.navyDark);
+    P.box(0.03, 0.1, 0.03, 0, 2.6, zc0 + 0.1, PAL.navyDark);
+    for (const x of [-0.55, 0.55]) P.box(0.5, 0.02, 0.17, x, 2.6, zc0 + 0.16, PAL.navy, 0.35);
+    // side mirror arms + housings
+    for (const s of [-1, 1]) {
+      P.box(0.34, 0.035, 0.035, s * 1.26, 2.24, zc0 + 0.04, PAL.navyDark);
+      P.box(0.34, 0.035, 0.035, s * 1.26, 1.96, zc0 + 0.04, PAL.navyDark);
+      P.box(0.26, 0.42, 0.05, s * 1.44, 2.1, zc0 + 0.03, C, 0, s === -1 ? 0.35 : -0.6);
+    }
+
+    // ---- bed and cargo ----
+    const zb0 = zc1 + 0.14, zb1 = zr + 1.4, Lb = zb1 - zb0, zbm = (zb0 + zb1) / 2;
+    P.box(2.3, 0.14, Lb, 0, 1.12, zbm, PAL.wood);
+    P.box(2.3, 0.95, 0.08, 0, 1.66, zb0 + 0.04, C);
+    for (const s of [-1, 1]) P.box(0.2, 0.14, 0.05, s * 0.9, 0.98, zb1 + 0.02, PAL.red);
+    P.box(2.3, 0.12, 0.1, 0, 0.72, zb1 + 0.03, PAL.navyDark);
+    P.cyl(0.06, 0.06, 1.95, 6, 0.98, 2.05, zc1 + 0.07, PAL.navyDark);
+    P.cyl(0.075, 0.075, 0.2, 6, 0.98, 2.95, zc1 + 0.07, PAL.cream);
+    P.cyl(0.26, 0.26, 0.9, 8, -0.86, 0.72, zc1 + 0.55, PAL.cream, Math.PI / 2);
+    if (spec.cargo === 'crates') {
+      P.box(0.9, 0.9, 0.9, -0.55, 1.64, zb0 + 0.75, PAL.wood);
+      P.box(0.9, 0.9, 0.9, 0.5, 1.64, zb0 + 0.7, PAL.woodDark);
+      P.box(0.8, 0.8, 0.8, -0.1, 1.59, zb0 + 1.75, PAL.sand);
+      P.box(0.6, 0.6, 0.6, 0.1, 2.39, zb0 + 0.75, PAL.sand, 0, 0.5);
+      for (const s of [-1, 1]) P.box(0.06, 0.4, Lb - 0.1, s * 1.12, 1.38, zbm, C);
+      P.box(2.3, 0.4, 0.06, 0, 1.38, zb1 - 0.03, C);
+    } else if (spec.cargo === 'box') {
+      P.box(2.36, 1.85, Lb - 0.12, 0, 2.11, zbm + 0.06, PAL.cream);
+      P.box(2.38, 0.26, Lb - 0.4, 0, 1.9, zbm + 0.06, PAL.terracotta);
+      P.box(2.38, 0.07, Lb - 0.4, 0, 2.2, zbm + 0.06, PAL.navy);
+    } else {
+      for (const s of [-1, 1]) P.box(0.1, 0.85, Lb, s * 1.12, 1.6, zbm, C);
+      P.box(2.3, 0.85, 0.1, 0, 1.6, zb1 - 0.05, C);
+      P.add(new THREE.ConeGeometry(1.0, 0.95, 7), PAL.rockC, Parts.mat(0, 2.2, zbm, 0, 0.3, 0, 1.0, 1, Lb / 2.3));
+      P.add(new THREE.ConeGeometry(0.7, 0.6, 6), PAL.rockB, Parts.mat(0.25, 2.0, zbm + Lb * 0.22, 0, 1.3, 0, 1.0, 1, 1.2));
+      P.box(2.2, 0.5, Lb - 0.1, 0, 1.45, zbm, PAL.rockC);
+    }
+    const shell = new THREE.Mesh(P.build(), vcMaterial());
+    shell.castShadow = shell.receiveShadow = true;
+    this.body.add(shell);
+
+    // ---- wheels ----
+    const WP = new Parts();
+    WP.cyl(WHEEL_R, WHEEL_R, 0.36, 14, 0, 0, 0, 0x26283a, 0, 0, Math.PI / 2);
+    WP.cyl(0.3, 0.3, 0.385, 8, 0, 0, 0, PAL.cream, 0, 0, Math.PI / 2);
+    WP.box(0.395, 0.5, 0.09, 0, 0, 0, 0xb9bdc9);
+    WP.box(0.395, 0.09, 0.5, 0, 0, 0, 0xb9bdc9);
+    const wheelGeo = WP.build();
+    this.wheels = []; this.pivots = [];
+    const axles = [[zf, true, 1], [zr, false, 1.45]];
+    if (spec.cargo === 'gravel') axles.push([zr - 1.25, false, 1.45]);
+    for (const [z, front, wide] of axles) {
+      for (const s of [-1, 1]) {
+        const pivot = new THREE.Group();
+        pivot.position.set(s * (wide > 1 ? 0.87 : 0.95), WHEEL_R, z);
+        const w = new THREE.Mesh(wheelGeo, vcMaterial());
+        w.scale.x = wide;
+        w.castShadow = true;
+        pivot.add(w);
+        this.group.add(pivot);
+        this.wheels.push(w);
+        if (front) this.pivots.push(pivot);
+      }
+    }
+
+    // ---- steering wheel ----
+    const SW = new Parts();
+    SW.add(new THREE.TorusGeometry(0.2, 0.024, 6, 20), 0x26283a);
+    SW.box(0.38, 0.045, 0.03, 0, 0, 0, 0x26283a);
+    SW.box(0.045, 0.2, 0.03, 0, -0.1, 0, 0x26283a);
+    SW.cyl(0.05, 0.05, 0.04, 10, 0, 0, 0.01, PAL.terracotta, Math.PI / 2);
+    this.steerGroup = new THREE.Group();
+    this.steerGroup.position.set(-0.5, 1.66, zc0 + 0.76);
+    this.steerGroup.rotation.x = -0.42;
+    this.steerWheel = new THREE.Mesh(SW.build(), vcMaterial());
+    this.steerGroup.add(this.steerWheel);
+    this.body.add(this.steerGroup);
+
+    // ---- gauges ----
+    this.cluster = new TextPlane(0.56, 0.19, drawCluster, 900);
+    this.cluster.mesh.material.transparent = false; this.cluster.mesh.material.depthWrite = true;
+    this.cluster.mesh.position.set(-0.5, 1.86, zc0 + 0.528);
+    this.cluster.mesh.rotation.x = -0.25;
+    this.body.add(this.cluster.mesh);
+    this.display = new TextPlane(0.5, 0.22, drawDisplay, 1000);
+    this.display.mesh.material.transparent = false; this.display.mesh.material.depthWrite = true;
+    this.display.mesh.position.set(0.2, 1.87, zc0 + 0.4);
+    this.display.mesh.rotation.set(-0.18, -0.42, 0, 'YXZ');
+    this.body.add(this.display.mesh);
+    const dispBack = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.26, 0.05), new THREE.MeshLambertMaterial({ color: PAL.navyDark }));
+    dispBack.position.set(0.2, 1.87, zc0 + 0.4).add(new THREE.Vector3(0.012, -0.005, -0.03));
+    dispBack.rotation.copy(this.display.mesh.rotation);
+    this.body.add(dispBack);
+
+    // ---- mirrors (share one low-res render target) ----
+    this.mirrors = [];
+    const mk = (w, h, x, y, z, ry, u0, u1) => {
+      const geo = new THREE.PlaneGeometry(w, h);
+      setUV(geo, u0, u1, 0.2, 0.95);
+      const mat = mirrorTexture
+        ? new THREE.MeshBasicMaterial({ map: mirrorTexture, fog: false })
+        : new THREE.MeshBasicMaterial({ color: 0xbfd9e6, fog: false });
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z); m.rotation.y = ry;
+      this.body.add(m); this.mirrors.push(m);
+    };
+    mk(0.22, 0.38, -1.432, 2.1, zc0 + 0.062, 0.35, 1.0, 0.56);
+    mk(0.22, 0.38, 1.425, 2.1, zc0 + 0.066, -0.6, 0.44, 0.0);
+    mk(0.33, 0.09, 0, 2.52, zc0 + 0.137, 0, 0.78, 0.22);
+    this.mirrorCam = new THREE.PerspectiveCamera(58, 2, 0.6, 600);
+    this.mirrorCam.position.set(0, 2.5, zb1 + 0.4);
+    this.mirrorCam.rotation.y = Math.PI;
+    this.group.add(this.mirrorCam);
+
+    // ---- fuzzy dice ----
+    this.dice = new THREE.Group();
+    this.dice.position.set(0, 2.47, zc0 + 0.15);
+    const DP = new Parts();
+    DP.box(0.006, 0.17, 0.006, 0, -0.085, 0, PAL.cream);
+    DP.box(0.07, 0.07, 0.07, -0.03, -0.2, 0, PAL.terracotta, 0.3, 0.4);
+    DP.box(0.07, 0.07, 0.07, 0.04, -0.25, 0.01, PAL.cream, 0.2, 0.9, 0.3);
+    this.dice.add(new THREE.Mesh(DP.build(), vcMaterial()));
+    this.body.add(this.dice);
+    this.diceA = 0; this.diceV = 0; this.diceB = 0; this.diceBV = 0;
+
+    this.seatEye = new THREE.Vector3(-0.5, 2.15, zc0 + 1.15);
+    this.exhaust = new THREE.Vector3(0.98, 3.1, zc1 + 0.07);
+    this.length = wb + 2.7;
+    this.shakeT = 0; this.gaugeT = 0; this.dispT = 0; this.lastSpeed = 0; this.squat = 0;
+    this.steerVis = 0;
+    this.setGauges(0, 0);
+    this.setDisplay({ title: '', line1: '', line2: '', hint: '' });
+  }
+
+  setGauges(kmh, stress) { this.cluster.set(Math.round(kmh * 2) + ':' + Math.round(stress * 50), { kmh, stress }); }
+  setDisplay(d) { this.display.set(d.title + d.line1 + d.line2 + d.hint + (d.warn ? '!' : ''), d); }
+
+  // state: { speed (m/s), odo (m), steer (-1..1), throttle, running }
+  update(dt, st) {
+    this.shakeT += dt;
+    // engine shake: applied to the body only, never to the camera
+    const amp = st.running ? 0.0035 + 0.004 * st.throttle : 0;
+    const f = 23 + Math.abs(st.speed) * 2.5;
+    this.body.position.set(Math.sin(this.shakeT * f * 1.31) * amp * 0.6, Math.sin(this.shakeT * f) * amp, 0);
+    const acc = dt > 0 ? (st.speed - this.lastSpeed) / dt : 0;
+    this.lastSpeed = st.speed;
+    this.squat = damp(this.squat, clamp(acc * 0.004, -0.02, 0.02), 6, dt);
+    this.body.rotation.x = this.squat;
+
+    const spin = -st.odo / WHEEL_R;
+    for (const w of this.wheels) w.rotation.x = spin;
+    this.steerVis = damp(this.steerVis, st.steer, 12, dt);
+    for (const p of this.pivots) p.rotation.y = -this.steerVis * 0.45;
+    this.steerWheel.rotation.z = -this.steerVis * 1.9;
+
+    // dice pendulum driven by acceleration and steering
+    this.diceV += (-acc * 0.5 - this.diceA * 38 - this.diceV * 1.6) * dt;
+    this.diceA = clamp(this.diceA + this.diceV * dt, -1.2, 1.2);
+    this.diceBV += (-st.steer * Math.abs(st.speed) * 0.35 - this.diceB * 38 - this.diceBV * 1.6) * dt;
+    this.diceB = clamp(this.diceB + this.diceBV * dt, -1.2, 1.2);
+    this.dice.rotation.set(-this.diceA, 0, this.diceB);
+
+    this.gaugeT -= dt;
+    if (this.gaugeT <= 0) { this.gaugeT = 0.09; this.setGauges(Math.abs(st.speed) * 3.6, st.stress || 0); }
+  }
+
+  dispose() {
+    this.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+    this.cluster.tex.dispose(); this.display.tex.dispose();
+  }
+}
