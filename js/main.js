@@ -1,7 +1,7 @@
 // Cheap Contractor VR - game flow: title -> build -> drive -> result.
 // Runs in WebXR (Quest 3 browser) and on desktop with mouse + keyboard.
 import * as THREE from 'three';
-import { LEVELS, PAL, CSS, GRID, DECK_W, MAT, FAIL_LINES, WIN_LINES, VERSION } from './config.js';
+import { LEVELS, PAL, CSS, GRID, DECK_W, WATER_Y, MAT, FAIL_LINES, WIN_LINES, VERSION } from './config.js';
 import { TrussSim, START_X } from './physics.js';
 import { World } from './world.js';
 import { BridgeView } from './bridge3d.js';
@@ -73,7 +73,7 @@ const game = {
   sim: null, truck: null, psi: 0, z: 0, steer: 0, throttle: 0, autopilot: false,
   extrude: 0, time: 0, stateT: 0, sunkT: 0, holdBack: 0, revT: 0,
   success: false, panelShown: false, failCam: new THREE.Vector3(), wreckX: 0, strut: [], frame: 0,
-  scrapeT: 0, creakT: 0, smokeT: 0, dustT: 0, lastCost: 0,
+  scrapeT: 0, creakT: 0, smokeT: 0, dustT: 0, lastCost: 0, churnT: 0, failLookX: 0,
 };
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
 const _q1 = new THREE.Quaternion(), _e1 = new THREE.Euler(), _c1 = new THREE.Color();
@@ -129,7 +129,7 @@ function placeXR() {
   }
   else if (game.view === 'cockpit') { game.truck.group.updateMatrixWorld(true); seatWorld(cam.seat); cam.seatInit = true; player.place(cam.seat, truckYaw(), 'head'); }
   else {
-    const dx = game.wreckX - game.failCam.x, dz = 0 - game.failCam.z;
+    const dx = game.failLookX - game.failCam.x, dz = 0 - game.failCam.z;
     player.place(game.failCam, Math.atan2(-dx, -dz), 'head');
   }
 }
@@ -491,12 +491,23 @@ function updateDrive(dt) {
       const z = (Math.random() < 0.5 ? -1 : 1) * DECK_W / 2;
       particles.plop(ev.x, z); ripples.add(ev.x, z, 3, 1.6); audio.plop();
     } else if (ev.type === 'splash') {
-      particles.splash(ev.x, game.z, clamp(ev.v / 10, 0.6, 1.25));
+      const pw = clamp(ev.v / 12, 0.7, 1.3);
+      particles.splash(ev.x, game.z, pw);
+      particles.wall((tr.wheels[0].x + tr.wheels[1].x) / 2, game.z, pw);
+      fx.doFlash(0.75, 0.6);
+      game.truck.wet = 1; game.churnT = 0;
       ripples.burst(ev.x, game.z, 1);
       audio.splash(); audio.setEngine(0, 0, false);
       input.pulseAll(1, 400);
       game.state = 'sunk'; game.sunkT = 0; game.wreckX = ev.x;
       setHint('');
+    } else if (ev.type === 'splash2') {
+      particles.splash(ev.x, game.z, 0.8);
+      particles.wall(ev.x, game.z, 0.55);
+      ripples.burst(ev.x, game.z, 0.8);
+      fx.doFlash(0.45, 0.45);
+      game.truck.wet = 1;
+      input.pulseAll(0.8, 200);
     } else if (ev.type === 'finish') {
       game.state = 'result'; game.stateT = 0; game.success = true;
       setHint('');
@@ -555,12 +566,24 @@ function updateDrive(dt) {
   if (game.state === 'sunk') {
     const before = game.sunkT;
     game.sunkT += dt;
-    if (before < 1.0 && game.sunkT >= 1.0) {
+    // water keeps churning around the wreck for a few seconds
+    if (game.sunkT < 3.2) {
+      game.churnT -= dt;
+      if (game.churnT <= 0) {
+        game.churnT = 0.07;
+        const cx = (tr.wheels[0].x + tr.wheels[1].x) / 2;
+        particles.churn(cx, game.z);
+        if (Math.random() < 0.12) ripples.add(cx + (Math.random() - 0.5) * 3, game.z + (Math.random() - 0.5) * 2, 4 + Math.random() * 3, 2);
+      }
+    }
+    if (before < 1.2 && game.sunkT >= 1.2) {
       game.wreckX = (tr.wheels[0].x + tr.wheels[1].x) / 2;
-      game.failCam.set(clamp(game.wreckX + 1.5, 5, L.gap - 5), -1.2, 15.5);
+      // look from the middle of the river so both cliffs and the broken bridge frame the wreck
+      game.failCam.set(L.gap / 2 + (game.wreckX - L.gap / 2) * 0.3, WATER_Y + 6.5, 15.5);
+      game.failLookX = (game.wreckX + L.gap / 2) / 2;
       setView('third', 1.6);
     }
-    if (before < 2.5 && game.sunkT >= 2.5) { audio.fail(); showResult(false); }
+    if (before < 2.8 && game.sunkT >= 2.8) { audio.fail(); showResult(false); }
   }
 
   // leaving early
@@ -600,14 +623,14 @@ function desktopCamera(dt) {
     P.set(p.x, 1.6, p.z);
     Q.setFromEuler(_e1.set(-0.15, 0, 0, 'YXZ'));
   } else if (game.view === 'third') {
-    P.set(clamp(game.failCam.x + Math.sin(t * 0.13) * 2.2, 3.5, game.level.gap - 3.5), game.failCam.y + 0.35 * Math.sin(t * 0.2), game.failCam.z);
-    _v1.set(game.wreckX, -4.3, 0);
+    P.set(clamp(game.failCam.x + Math.sin(t * 0.13) * 1.8, 3.5, game.level.gap - 3.5), game.failCam.y + 0.35 * Math.sin(t * 0.2), game.failCam.z);
+    _v1.set(game.failLookX, WATER_Y + 5, 0);
     Q.setFromRotationMatrix(new THREE.Matrix4().lookAt(P, _v1, Y));
   } else {
     const tp = game.truck.group.position;
     if (game.camMode === 'cinematic') {
-      _v1.set(tp.x - 5.5 + Math.sin(t * 0.17) * 2.5, Math.max(tp.y, -6.5) + 4.2, 13 + Math.cos(t * 0.13) * 1.5);
-      _v2.set(tp.x + 2.2, Math.max(tp.y, -6.5) + 1.3, 0);
+      _v1.set(tp.x - 5.5 + Math.sin(t * 0.17) * 2.5, Math.max(tp.y, WATER_Y + 0.5) + 4.2, 13 + Math.cos(t * 0.13) * 1.5);
+      _v2.set(tp.x + 2.2, Math.max(tp.y, WATER_Y + 0.5) + 1.3, 0);
       if (!cam.chaseInit) { cam.chase.copy(_v1); cam.chaseLook.copy(_v2); cam.chaseInit = true; }
       cam.chase.x = damp(cam.chase.x, _v1.x, 2.2, dt); cam.chase.y = damp(cam.chase.y, _v1.y, 1.6, dt); cam.chase.z = damp(cam.chase.z, _v1.z, 2, dt);
       cam.chaseLook.x = damp(cam.chaseLook.x, _v2.x, 3, dt); cam.chaseLook.y = damp(cam.chaseLook.y, _v2.y, 2.2, dt);
@@ -617,7 +640,7 @@ function desktopCamera(dt) {
       // on a flat screen the camera pitches with the cab; in VR the horizon stays level (see xrCamera)
       smoothSeat(dt);
       P.copy(cam.seat);
-      cam.pitch = damp(cam.pitch || 0, game.truck.group.rotation.x, 12, dt);
+      cam.pitch = damp(cam.pitch || 0, game.truck.group.rotation.x, 35, dt);
       Q.setFromEuler(_e1.set(cam.pitch - 0.13 + cam.lookPitch, truckYaw() + cam.lookYaw, 0, 'YXZ'));
     }
   }
@@ -657,9 +680,9 @@ function renderMirror(force) {
   const inCab = game.view === 'cockpit' && (presenting() || game.camMode === 'cockpit') && (game.state === 'drive' || game.state === 'result' || game.state === 'sunk' || game.state === 'launch');
   if (!inCab || (!force && (game.frame & 1))) return;
   const t = game.truck;
-  const prevRT = renderer.getRenderTarget(), xrOn = renderer.xr.enabled, fv = fx.fade.visible, vv = fx.vig.visible;
+  const prevRT = renderer.getRenderTarget(), xrOn = renderer.xr.enabled, fv = fx.fade.visible, vv = fx.vig.visible, lv = fx.flash.visible;
   for (const m of t.mirrors) m.visible = false;
-  fx.fade.visible = false; fx.vig.visible = false;
+  fx.fade.visible = false; fx.vig.visible = false; fx.flash.visible = false;
   renderer.xr.enabled = false;
   renderer.shadowMap.autoUpdate = false;
   renderer.setRenderTarget(mirrorRT);
@@ -668,7 +691,7 @@ function renderMirror(force) {
   renderer.shadowMap.autoUpdate = true;
   renderer.xr.enabled = xrOn;
   for (const m of t.mirrors) m.visible = true;
-  fx.fade.visible = fv; fx.vig.visible = vv;
+  fx.fade.visible = fv; fx.vig.visible = vv; fx.flash.visible = lv;
 }
 
 // ---------- main update ----------

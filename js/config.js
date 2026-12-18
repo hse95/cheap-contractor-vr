@@ -1,13 +1,13 @@
 // Cheap Contractor VR - shared constants, palette and level data.
 // Units: metres, kilograms, seconds, newtons.
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.0.1';
 
 export const GRID = 2;          // joint snapping grid (m)
 export const MAX_LEN = 4.5;     // longest member allowed (m)
 export const DECK_W = 4.6;      // distance between the two trusses (m)
-export const WATER_Y = -7;      // river surface
-export const BED_Y = -8.2;      // river bed
+export const WATER_Y = -14;     // river surface
+export const BED_Y = -15.2;     // river bed
 export const G = 9.81;
 export const BUCKLE_L = 3.0;    // members longer than this lose compression capacity (Euler-style 1/L^2)
 

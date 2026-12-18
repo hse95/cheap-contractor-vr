@@ -246,6 +246,33 @@ export class Truck {
     this.mirrorCam.rotation.y = Math.PI;
     this.group.add(this.mirrorCam);
 
+    // ---- water sheet on the windshield (shown after a splash) ----
+    this.glass = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 0.92), new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false,
+      uniforms: { t: { value: 0 }, amt: { value: 0 } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `
+        varying vec2 vUv; uniform float t, amt;
+        float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }
+        void main(){
+          float n = 34.0;
+          float col = floor(vUv.x * n), r = hash(vec2(col, 3.0));
+          float y = fract(vUv.y * (0.7 + r) + t * (0.35 + r * 0.8) + r * 9.0);
+          float streak = smoothstep(0.0, 0.55, y) * smoothstep(1.0, 0.8, y);
+          float cx = abs(fract(vUv.x * n) - 0.5);
+          float line = 1.0 - smoothstep(0.1 + 0.25 * r, 0.2 + 0.3 * r, cx);
+          float sheet = noise(vec2(vUv.x * 5.0, vUv.y * 2.5 + t * 1.8));
+          float a = amt * (0.1 + 0.55 * streak * line) + amt * amt * (0.25 + 0.45 * sheet);
+          gl_FragColor = vec4(0.87, 0.96, 0.95, clamp(a, 0.0, 0.9));
+          #include <colorspace_fragment>
+        }`,
+    }));
+    this.glass.position.set(0, 2.17, zc0 + 0.03);
+    this.glass.renderOrder = 4; this.glass.visible = false;
+    this.body.add(this.glass);
+
     // ---- fuzzy dice ----
     this.dice = new THREE.Group();
     this.dice.position.set(0, 2.47, zc0 + 0.15);
@@ -260,6 +287,7 @@ export class Truck {
     this.seatEye = new THREE.Vector3(-0.5, 2.15, zc0 + 1.15);
     this.exhaust = new THREE.Vector3(0.98, 3.1, zc1 + 0.07);
     this.length = wb + 2.7;
+    this.phase = 0; this.thr = 0; this.acc = 0; this.wet = 0;
     this.shakeT = 0; this.gaugeT = 0; this.dispT = 0; this.lastSpeed = 0; this.squat = 0;
     this.steerVis = 0;
     this.setGauges(0, 0);
@@ -273,13 +301,24 @@ export class Truck {
   update(dt, st) {
     this.shakeT += dt;
     // engine shake: applied to the body only, never to the camera
-    const amp = st.running ? 0.0035 + 0.004 * st.throttle : 0;
-    const f = 23 + Math.abs(st.speed) * 2.5;
-    this.body.position.set(Math.sin(this.shakeT * f * 1.31) * amp * 0.6, Math.sin(this.shakeT * f) * amp, 0);
-    const acc = dt > 0 ? (st.speed - this.lastSpeed) / dt : 0;
+    // (a faint idle tremble; the phase is integrated so it stays smooth while the revs change)
+    this.thr = damp(this.thr, st.throttle, 3, dt);
+    const amp = st.running ? 0.0008 + 0.0007 * this.thr : 0;
+    this.phase += (11 + Math.abs(st.speed) * 0.6) * dt;
+    this.body.position.set(Math.sin(this.phase * 1.31) * amp * 0.5, Math.sin(this.phase) * amp, 0);
+    const accRaw = dt > 0 ? (st.speed - this.lastSpeed) / dt : 0;
     this.lastSpeed = st.speed;
-    this.squat = damp(this.squat, clamp(acc * 0.004, -0.02, 0.02), 6, dt);
+    this.acc = damp(this.acc, clamp(accRaw, -12, 12), 4, dt);
+    const acc = this.acc;
+    this.squat = damp(this.squat, clamp(acc * 0.0012, -0.005, 0.005), 3, dt);
     this.body.rotation.x = this.squat;
+    // water running down the windshield after a splash
+    if (this.wet > 0 || this.glass.visible) {
+      this.wet = Math.max(0, this.wet - dt / 4.5);
+      this.glass.visible = this.wet > 0.01;
+      this.glass.material.uniforms.amt.value = this.wet;
+      this.glass.material.uniforms.t.value = this.shakeT;
+    }
 
     const spin = -st.odo / WHEEL_R;
     for (const w of this.wheels) w.rotation.x = spin;

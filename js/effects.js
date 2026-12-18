@@ -7,7 +7,7 @@ const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vect
 const _e = new THREE.Euler(), _c = new THREE.Color();
 
 export class Particles {
-  constructor(scene, cap = 720) {
+  constructor(scene, cap = 1500) {
     this.cap = cap;
     this.mesh = new THREE.InstancedMesh(
       new THREE.BoxGeometry(1, 1, 1),
@@ -74,6 +74,29 @@ export class Particles {
         size: 0.14 + Math.random() * 0.3, life: 1.2 + Math.random() * 1.1, g: 11, water: true,
         color: Math.random() < 0.55 ? 0xffffff : (Math.random() < 0.5 ? 0xd7f4ee : PAL.waterLight),
       });
+    }
+  }
+  // A tall curtain of water thrown up around the truck: fills the windshield in first person.
+  wall(x, z, power = 1) {
+    const n = Math.round(190 * power);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, r = 1.3 + Math.random() * 2.6;
+      const out = 0.4 + Math.random() * 1.6;
+      this.spawn({
+        x: x + Math.cos(a) * r * 1.5, y: WATER_Y + 0.1, z: z + Math.sin(a) * r * 0.9,
+        vx: Math.cos(a) * out, vy: (8 + Math.random() * 11) * power, vz: Math.sin(a) * out,
+        size: 0.22 + Math.random() * 0.5, life: 1.7 + Math.random() * 1.3, g: 12, water: true, spin: 3,
+        color: Math.random() < 0.6 ? 0xffffff : (Math.random() < 0.5 ? 0xd7f4ee : PAL.waterLight),
+      });
+    }
+  }
+  // Churning water around the wreck after the impact.
+  churn(x, z) {
+    for (let i = 0; i < 5; i++) {
+      const a = Math.random() * Math.PI * 2, r = 0.8 + Math.random() * 2.4;
+      this.spawn({ x: x + Math.cos(a) * r * 1.4, y: WATER_Y + 0.05, z: z + Math.sin(a) * r,
+        vx: Math.cos(a) * 0.8, vy: 2.5 + Math.random() * 4.5, vz: Math.sin(a) * 0.8,
+        size: 0.12 + Math.random() * 0.22, life: 0.8 + Math.random() * 0.6, g: 11, water: true, color: Math.random() < 0.7 ? 0xffffff : 0xd7f4ee });
     }
   }
   plop(x, z) {
@@ -162,6 +185,12 @@ export class ScreenFx {
     this.fade = new THREE.Mesh(new THREE.SphereGeometry(0.4, 16, 10), fadeMat);
     this.fade.renderOrder = 1000; this.fade.visible = false; this.fade.frustumCulled = false;
     camera.add(this.fade);
+    // short light flash (water hitting the cab)
+    this.flash = new THREE.Mesh(new THREE.SphereGeometry(0.38, 16, 10),
+      new THREE.MeshBasicMaterial({ color: 0xdff6f1, transparent: true, opacity: 0, depthTest: false, depthWrite: false, fog: false, side: THREE.DoubleSide }));
+    this.flash.renderOrder = 998; this.flash.visible = false; this.flash.frustumCulled = false;
+    camera.add(this.flash);
+    this.flashNow = 0; this.flashRate = 2;
 
     const vigMat = new THREE.ShaderMaterial({
       transparent: true, depthTest: false, depthWrite: false,
@@ -175,6 +204,7 @@ export class ScreenFx {
     this.vigTarget = 0; this.vigNow = 0;
     this.fadeNow = 0; this.fadeTarget = 0; this.fadeRate = 4;
   }
+  doFlash(strength = 0.7, seconds = 0.5) { this.flashNow = Math.max(this.flashNow, strength); this.flashRate = strength / seconds; }
   setFade(target, seconds = 0.3) { this.fadeTarget = target; this.fadeRate = 1 / Math.max(0.01, seconds); }
   snapFade(v) { this.fadeNow = this.fadeTarget = v; }
   update(dt) {
@@ -182,6 +212,9 @@ export class ScreenFx {
       const d = this.fadeTarget - this.fadeNow, step = this.fadeRate * dt;
       this.fadeNow = Math.abs(d) <= step ? this.fadeTarget : this.fadeNow + Math.sign(d) * step;
     }
+    this.flashNow = Math.max(0, this.flashNow - this.flashRate * dt);
+    this.flash.visible = this.flashNow > 0.004;
+    this.flash.material.opacity = this.flashNow;
     this.fade.visible = this.fadeNow > 0.002;
     this.fade.material.opacity = this.fadeNow;
     this.vigNow += (this.vigTarget - this.vigNow) * Math.min(1, dt * 4);

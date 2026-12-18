@@ -124,9 +124,18 @@ export class TrussSim {
           if (!truck.inWater) {
             truck.inWater = true;
             this.events.push({ type: 'splash', x: p.x, v: Math.hypot(p.vx, p.vy) });
-          }
+          } else this.events.push({ type: 'splash2', x: p.x, v: Math.hypot(p.vx, p.vy) });
         }
         g *= 0.35; p.vx *= 1 - 5 * h; p.vy *= 1 - 5 * h;
+      } else if (truck.inWater) {
+        // One axle is on the river bed and the other is still in the air: tip the truck over so it
+        // ends up on its wheels in the water (front ahead of rear), not standing on end or on its roof.
+        const o = wheels[1 - i];
+        if (o.wet && p.y > o.y + 0.5) {
+          const dir = i === 1 ? 1 : -1;
+          const blocked = dir > 0 ? p.x > gap - 0.75 : p.x < 0.75;      // leaning on a cliff
+          if (blocked) o.vx -= dir * 22 * h; else p.vx += dir * 22 * h;
+        }
       }
       p.vy -= g * h;
       p.px = p.x; p.py = p.y;
@@ -253,8 +262,8 @@ export class TrussSim {
         let vt = p.vx * tx + p.vy * ty;
         let vn = p.vx * p.nx + p.vy * p.ny;
         vn *= 1 - TUNE.sky * h;                 // shock absorbers: damp wheel bounce
-        if (p.wet) vt *= 1 - 8 * h;
-        else {
+        if (p.wet) vt *= 1 - (wheels[0].wet && wheels[1].wet ? 8 : 0.8) * h;
+        else if (p.ny > 0.5) {          // tyres only grip on ground, not on a cliff face
           const d = ctl.drive || 0;
           if (d > 0) vt += d * truck.accel * Math.max(0, 1 - vt / V_MAX) * h;
           else if (d < 0) vt += d * truck.accel * 0.6 * Math.max(0, 1 + vt / 4) * h;
@@ -267,6 +276,19 @@ export class TrussSim {
       vsum += p.vx * ax + p.vy * ay;
     }
     truck.airborne = !any;
+    if (!any && !truck.inWater) {
+      // Free fall: damp the tumbling and keep the nose within about 60 degrees of level, so the
+      // truck dives in nose-first (or tail-first) and is not upside down when it hits the water.
+      const nx = -ay, ny = ax;                              // perpendicular to the chassis
+      const L = truck.wb, LIM = 1.05;
+      const om = ((f.vx - r.vx) * nx + (f.vy - r.vy) * ny) / L;
+      const phi = Math.atan2(ay, ax);
+      let alpha = -om * 4;
+      if (Math.abs(phi) > LIM) alpha += 30 * (Math.sign(phi) * LIM - phi);
+      const du = alpha * L * h, ws = r.w + f.w;
+      f.vx += nx * du * f.w / ws; f.vy += ny * du * f.w / ws;
+      r.vx -= nx * du * r.w / ws; r.vy -= ny * du * r.w / ws;
+    }
     truck.speed = vsum / 2;
     truck.odo += truck.speed * h;
     if (!truck.finished && !truck.inWater && r.x > gap + 2.5 && r.contact && r.y < WHEEL_R + 0.3) {
@@ -281,7 +303,7 @@ export class TrussSim {
     // river bed
     if (p.y < BED_Y + rad) {
       p.y = BED_Y + rad;
-      p.x = p.px + (p.x - p.px) * 0.9;
+      if (!isWheel || (this.truck.wheels[0].wet && this.truck.wheels[1].wet)) p.x = p.px + (p.x - p.px) * 0.9;
       if (isWheel) { p.contact = true; p.nx = 0; p.ny = 1; }
     }
     if (p.y - rad > 0) return;

@@ -35,16 +35,20 @@ function buildBank(seed) {
   const shade = (c, k) => tmp.copy(c).multiplyScalar(k).clone();
 
   // cliff face
-  const rows = [0, -2.3, -4.7, -7.3, -10.4];
+  const bottom = BED_Y - 2.4;
+  const nRow = Math.max(4, Math.round(-bottom / 2.6));
+  const rows = [];
+  for (let r = 0; r <= nRow; r++) rows.push(bottom * r / nRow);
   const face = zs.map(z => rows.map((y, r) => {
-    const x = edgeX(z) + (r === 0 ? 0 : flat(z) * ((vnoise(z * 0.19 + 9, r * 2.3, seed) - 0.5) * 1.9 + r * 0.38));
+    const x = edgeX(z) + (r === 0 ? 0 : flat(z) * ((vnoise(z * 0.19 + 9, r * 2.3, seed) - 0.5) * 1.9 + (y / bottom) * 1.9));
     return [x, y, z];
   }));
   const bands = [cA, cA, cB, cC];
   for (let k = 0; k < zs.length - 1; k++) {
     for (let r = 0; r < rows.length - 1; r++) {
       const a = face[k][r], b = face[k + 1][r], c = face[k + 1][r + 1], d = face[k][r + 1];
-      const base = R() < 0.25 ? bands[Math.min(3, r + 1)] : bands[r];
+      const bi = Math.min(3, Math.floor(r * 4 / nRow));
+      const base = R() < 0.25 ? bands[Math.min(3, bi + 1)] : bands[bi];
       P.tri(a, d, b, shade(base, 0.93 + R() * 0.12));
       P.tri(b, d, c, shade(base, 0.93 + R() * 0.12));
     }
@@ -306,7 +310,7 @@ export class World {
     if (level.pier) {
       const px = level.pier[0] * GRID, top = level.pier[1] * GRID;
       const h = top - 0.35 - (BED_Y - 0.6);
-      const rock = new THREE.CylinderGeometry(1, 1.45, h, 7, 2);
+      const rock = new THREE.CylinderGeometry(1, 1.9, h, 7, 3);
       const pos = rock.attributes.position;
       const R = rng(99);
       for (let i = 0; i < pos.count; i++) {
@@ -333,9 +337,11 @@ export class World {
         P.box(0.08, 1.0, 0.08, px + sx * 1.72, 0.5, D - 0.2, PAL.woodDark);
         P.box(0.06, 0.08, 2.0, px + sx * 1.72, 1.0, D + 0.76, PAL.wood);
         P.box(0.1, 0.1, 4.2, px + sx * 1.55, -3.4, D, PAL.woodDark, 0.9);
+        P.box(0.1, 0.1, 4.2, px + sx * 1.55, -8.6, D, PAL.woodDark, -0.9);
       }
       P.box(3.5, 0.08, 0.06, px, 1.0, D + 1.72, PAL.wood);
       P.box(4.4, 0.1, 0.1, px, -3.4, D + 1.55, PAL.woodDark, 0, 0, 0.75);
+      P.box(4.4, 0.1, 0.1, px, -8.6, D - 1.55, PAL.woodDark, 0, 0, -0.75);
     }
     const stat = new THREE.Mesh(P.build(), vcMaterial());
     stat.receiveShadow = true; stat.castShadow = this.shadows;
