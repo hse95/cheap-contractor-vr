@@ -2,11 +2,14 @@
 // and a calm generative music loop. No audio files.
 
 const NOTE = n => 440 * Math.pow(2, (n - 69) / 12);
+// The music is meant to sit behind everything else: quiet, low, slow, with few notes.
+const MUSIC_GAIN = 0.26;
 
 export class AudioSys {
   constructor() {
     this.ctx = null;
     this.musicOn = true;
+    this.musicDuck = 1;            // 1 = normal; lower while the engine is running
     this.engineOn = false;
     this.lastCreak = 0;
     this.lastHover = 0;
@@ -23,7 +26,7 @@ export class AudioSys {
     comp.threshold.value = -14; comp.ratio.value = 4; comp.attack.value = 0.005; comp.release.value = 0.2;
     this.master.connect(comp); comp.connect(ctx.destination);
     this.sfx = ctx.createGain(); this.sfx.gain.value = 0.9; this.sfx.connect(this.master);
-    this.music = ctx.createGain(); this.music.gain.value = this.musicOn ? 0.5 : 0; this.music.connect(this.master);
+    this.music = ctx.createGain(); this.music.gain.value = this.musicOn ? MUSIC_GAIN : 0; this.music.connect(this.master);
 
     // shared white noise
     const len = ctx.sampleRate * 2;
@@ -33,8 +36,8 @@ export class AudioSys {
 
     // music echo
     this.echo = ctx.createDelay(1.5); this.echo.delayTime.value = 0.68;
-    const fb = ctx.createGain(); fb.gain.value = 0.36;
-    const echoLP = ctx.createBiquadFilter(); echoLP.type = 'lowpass'; echoLP.frequency.value = 1800;
+    const fb = ctx.createGain(); fb.gain.value = 0.24;
+    const echoLP = ctx.createBiquadFilter(); echoLP.type = 'lowpass'; echoLP.frequency.value = 1100;
     this.echo.connect(echoLP); echoLP.connect(fb); fb.connect(this.echo); echoLP.connect(this.music);
 
     this._buildEngine();
@@ -211,29 +214,36 @@ export class AudioSys {
   // ---- music ----
   setMusic(on) {
     this.musicOn = on;
-    if (this.ctx) this.music.gain.setTargetAtTime(on ? 0.5 : 0, this.ctx.currentTime, 0.4);
+    if (this.ctx) this.music.gain.setTargetAtTime(on ? MUSIC_GAIN * this.musicDuck : 0, this.ctx.currentTime, 0.4);
+  }
+  // Turn the music down (k < 1) while driving, so the engine and the bridge are heard first.
+  duckMusic(k) {
+    if (k === this.musicDuck) return;
+    this.musicDuck = k;
+    if (this.ctx && this.musicOn) this.music.gain.setTargetAtTime(MUSIC_GAIN * k, this.ctx.currentTime, 0.8);
   }
   _schedule() {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running') return;
     if (this.nextT < ctx.currentTime) this.nextT = ctx.currentTime + 0.1;
-    const beat = 0.92;
+    const beat = 1.2;
     const chords = [
       [53, 57, 60, 64], // Fmaj7
       [48, 55, 59, 64], // Cmaj7
       [45, 52, 55, 60], // Am7
       [43, 50, 59, 62], // G6
     ];
-    const scale = [72, 74, 76, 79, 81, 84, 86];
+    const scale = [60, 62, 64, 67, 69, 72, 74];        // an octave lower than before: less bright
     while (this.nextT < ctx.currentTime + 0.7) {
       const s = this.step++, t0 = this.nextT;
       const bar = Math.floor(s / 4) % chords.length, b = s % 4;
       if (this.musicOn) {
         if (b === 0) {
           for (const n of chords[bar]) this._pad(NOTE(n), t0, beat * 4.6);
-          this._pad(NOTE(chords[bar][0] - 12), t0, beat * 4.2, 0.07, 'sine');
+          this._pad(NOTE(chords[bar][0] - 12), t0, beat * 4.2, 0.06, 'sine');
         }
-        if (Math.random() < (b === 0 ? 0.35 : 0.55)) {
+        // a soft single note now and then, never on the chord change
+        if (b !== 0 && Math.random() < 0.24) {
           const n = scale[Math.floor(Math.random() * scale.length)];
           this._pluck(NOTE(n), t0 + (Math.random() < 0.3 ? beat / 2 : 0));
         }
@@ -245,11 +255,11 @@ export class AudioSys {
     const ctx = this.ctx;
     const o = ctx.createOscillator(); o.type = type; o.frequency.value = f;
     const o2 = ctx.createOscillator(); o2.type = 'sine'; o2.frequency.value = f * 1.003;
-    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 560;
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(vol, t0 + 1.3);
-    g.gain.setValueAtTime(vol, t0 + dur - 1.6);
+    g.gain.linearRampToValueAtTime(vol, t0 + 2.2);
+    g.gain.setValueAtTime(vol, t0 + dur - 2.2);
     g.gain.linearRampToValueAtTime(0.0001, t0 + dur);
     o.connect(lp); o2.connect(lp); lp.connect(g); g.connect(this.music);
     o.start(t0); o2.start(t0); o.stop(t0 + dur + 0.1); o2.stop(t0 + dur + 0.1);
@@ -259,12 +269,12 @@ export class AudioSys {
     const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f;
     const o2 = ctx.createOscillator(); o2.type = 'triangle'; o2.frequency.value = f * 2;
     const g = ctx.createGain(), g2 = ctx.createGain();
-    g2.gain.value = 0.25;
+    g2.gain.value = 0.08;
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.exponentialRampToValueAtTime(0.06, t0 + 0.012);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.1);
+    g.gain.exponentialRampToValueAtTime(0.03, t0 + 0.07);          // a soft start instead of a click
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.6);
     o.connect(g); o2.connect(g2); g2.connect(g);
     g.connect(this.music); g.connect(this.echo);
-    o.start(t0); o2.start(t0); o.stop(t0 + 1.2); o2.stop(t0 + 1.2);
+    o.start(t0); o2.start(t0); o.stop(t0 + 1.7); o2.stop(t0 + 1.7);
   }
 }

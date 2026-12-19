@@ -1,7 +1,7 @@
 // Cheap Contractor VR - shared constants, palette and level data.
 // Units: metres, kilograms, seconds, newtons.
 
-export const VERSION = '1.2.0';
+export const VERSION = '1.3.0';
 
 // One grid cell is 3.5 m, so a truss one cell tall clears the truck (about 3 m) and its top
 // chords can be braced overhead like a real through truss.

@@ -1,6 +1,7 @@
 // Draws the bridge with a handful of instanced meshes. The same view is used for the flat
 // drawing (extrude = 0) and for the 3D bridge (extrude = 1: two trusses + deck between them).
 import * as THREE from 'three';
+import { enrich } from './rich.js';
 import { DECK_W, PAL } from './config.js';
 
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
@@ -21,7 +22,7 @@ function inst(geo, mat, cap, scene, shadows) {
 
 export class BridgeView {
   constructor(scene, shadows = false) {
-    const lam = () => new THREE.MeshLambertMaterial({ flatShading: true });
+    const lam = () => enrich(new THREE.MeshLambertMaterial({ flatShading: true }), 'metal');
     const box = new THREE.BoxGeometry(1, 1, 1);
     const cyl = new THREE.CylinderGeometry(1, 1, 1, 10);
     cyl.rotateX(Math.PI / 2);

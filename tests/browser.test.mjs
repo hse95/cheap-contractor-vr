@@ -82,6 +82,22 @@ const GAP = LEVELS.map(l => l.gap);
   await step(page, 1.5);
   await shot(page, '01-title');
 
+  // graphics: Classic by default on a flat screen; G switches to Rich and back without a rebuild
+  {
+    const gfx = () => page.evaluate(() => { const I = __game.internals; __game.render(); return { rich: __game.info.rich, tone: I.renderer.toneMapping, waterRich: I.world.waterRich.visible, water: I.world.water.visible, grass: I.world.grass.visible, calls: I.renderer.info.render.calls, tris: I.renderer.info.render.triangles, btn: document.getElementById('btn-gfx').textContent }; });
+    const g0 = await gfx();
+    check('desktop: Classic graphics by default', !g0.rich && g0.tone === 0 && g0.water && !g0.waterRich && !g0.grass && /Classic/.test(g0.btn), `${g0.calls} draw calls, ${g0.tris} triangles`);
+    await page.keyboard.press('KeyG'); await step(page, 0.4);
+    const g1 = await gfx();
+    check('desktop: G switches to Rich graphics', g1.rich && g1.tone !== 0 && !g1.water && g1.waterRich && g1.grass && /Rich/.test(g1.btn), `${g1.calls} draw calls, ${g1.tris} triangles`);
+    check('desktop: Rich adds no more than 2 draw calls and stays under 150k triangles', g1.calls <= g0.calls + 2 && g1.tris < 150000);
+    await shot(page, '01b-title-rich');
+    check('desktop: the choice is remembered for flat screens only', await page.evaluate(() => __game.internals.store.get('gfx.desk', null) === true && __game.internals.store.get('gfx.vr', null) === null));
+    await page.evaluate(() => document.getElementById('btn-gfx').click()); await step(page, 0.3);
+    const g2 = await gfx();
+    check('desktop: the Graphics button switches back to Classic', !g2.rich && g2.tone === 0 && g2.water && !g2.grass);
+  }
+
   // click "Start" with the real mouse
   let p = await screenOf(page, btn('titlePanel', 0));
   await page.mouse.move(p.x, p.y); await step(page, 0.2);
@@ -353,6 +369,10 @@ const GAP = LEVELS.map(l => l.gap);
       };
     });
     check('webxr: immersive-vr session with a reference space', xr.refSpace);
+    {
+      const q = await page.evaluate(() => { const I = __game.internals; return { rich: __game.info.rich, tone: I.renderer.toneMapping, waterRich: I.world.waterRich.visible, key: I.store.get('gfx.vr', null) }; });
+      check('webxr: Rich graphics by default in VR', q.rich && q.tone !== 0 && q.waterRich && q.key === null);
+    }
     check('webxr: local-floor reference space granted', !xr.features || xr.features.includes('local-floor'), JSON.stringify(xr.features));
     check('webxr: two tracked-pointer XRInputSources with xr-standard gamepads',
       xr.sources.length === 2 && xr.sources.every(s => s.mode === 'tracked-pointer' && s.buttons >= 6 && s.axes >= 4 && s.mapping === 'xr-standard'), JSON.stringify(xr.sources.map(s => [s.hand, s.buttons, s.axes, s.profiles[0]])));
@@ -524,6 +544,7 @@ const GAP = LEVELS.map(l => l.gap);
     await page.waitForFunction(() => !window.__game.info.xr, null, { timeout: 15000 });
     await page.waitForTimeout(500);
     check('webxr: session ends cleanly back to desktop', !(await info(page)).xr);
+    check('webxr: back on the flat screen the graphics return to Classic', await page.evaluate(() => { __game.render(); return !__game.info.rich && __game.internals.renderer.toneMapping === 0 && __game.internals.world.water.visible; }));
     check('webxr: no console errors', errs.length === 0, errs.slice(0, 6).join(' | '));
     await page.close();
   }

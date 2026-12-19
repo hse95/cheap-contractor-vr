@@ -3,10 +3,17 @@ import * as THREE from 'three';
 import { PAL, WATER_Y, BED_Y, DECK_W, GRID, K, CSS } from './config.js';
 import { Parts, vcMaterial, rng, vnoise, smoothstep, lerp, canvasTexture, FONT } from './util.js';
 import { START_X } from './physics.js';
+import { RICH, enrich, richWaterMaterial, richWaterGeometry } from './rich.js';
 
 export const SUN_DIR = new THREE.Vector3(0.72, 0.5, 0.48).normalize();
 const FOG_NEAR = 70, FOG_FAR = 360;
 const Z_END = 336;
+
+// Materials shared by the static scenery. In Rich mode they add surface grain, cloud shadows and
+// swaying trees (see rich.js); in Classic mode they are plain flat-shaded Lambert.
+let _ground = null, _tree = null;
+const groundMaterial = () => _ground || (_ground = enrich(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }), 'ground'));
+const treeMaterial = () => _tree || (_tree = enrich(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }), 'tree'));
 
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _c = new THREE.Color();
 
@@ -19,7 +26,13 @@ function bankFns(seed) {
     const bumps = 0.8 * vnoise(x * 0.2, z * 0.2, seed + 1) * smoothstep(2, 9, fromEdge) * smoothstep(4.5, 9, az);
     return hills + bumps;
   };
-  return { flat, edgeX, height };
+  // where the cliff face meets the water (left-bank coordinates), interpolated the way the cliff mesh is
+  const nRow = Math.max(4, Math.round((2.4 - BED_Y) / 2.6)), ry = r => (BED_Y - 2.4) * r / nRow;
+  const r0 = Math.floor((WATER_Y / (BED_Y - 2.4)) * nRow), t = (WATER_Y - ry(r0)) / (ry(r0 + 1) - ry(r0));
+  const faceX = (z, r) => edgeX(z) + (r === 0 ? 0 : flat(z) * ((vnoise(z * 0.19 + 9, r * 2.3, seed) - 0.5) * 1.9 + (r / nRow) * 1.9));
+  const footAt = z => faceX(z, r0) * (1 - t) + faceX(z, r0 + 1) * t;
+  const footX = z => { const k = Math.floor((z + Z_END) / 6), z0 = -Z_END + k * 6, u = (z - z0) / 6; return footAt(z0) * (1 - u) + footAt(z0 + 6) * u; };
+  return { flat, edgeX, height, footX };
 }
 
 // One river bank in "left bank" coordinates: land is x < 0, the cliff face is near x = 0.
@@ -124,18 +137,30 @@ export class World {
           top: { value: new THREE.Color(PAL.skyTop) }, mid: { value: new THREE.Color(PAL.skyMid) },
           hor: { value: new THREE.Color(PAL.fog) }, sunCol: { value: new THREE.Color(PAL.sun) },
           sunDir: { value: SUN_DIR },
+          uRich: RICH.u.uRich, uTime: RICH.u.uTime, uNoise: RICH.u.uNoise,
         },
         vertexShader: 'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
         fragmentShader: `
-          varying vec3 vDir; uniform vec3 top, mid, hor, sunCol, sunDir;
+          varying vec3 vDir; uniform vec3 top, mid, hor, sunCol, sunDir; uniform float uRich, uTime; uniform sampler2D uNoise;
           void main(){
             vec3 d = normalize(vDir);
             float h = d.y;
             vec3 c = mix(hor, mid, smoothstep(0.0, 0.22, h));
             c = mix(c, top, smoothstep(0.16, 0.85, h));
             float s = max(dot(d, sunDir), 0.0);
-            c += sunCol * (pow(s, 900.0) * 1.6 + pow(s, 14.0) * 0.16 + pow(s, 3.0) * 0.05);
+            vec3 sunGlow = sunCol * (pow(s, 900.0) * 1.6 + pow(s, 14.0) * 0.16 + pow(s, 3.0) * 0.05);
+            if (uRich > 0.5) {
+              // rich: a pale haze band on the horizon, a deeper zenith, thin high cloud and a sharper sun
+              c = mix(c, vec3(1.0, 0.985, 0.95), exp(-max(h, 0.0) * 11.0) * 0.22);
+              c *= mix(vec3(1.0), vec3(0.7, 0.84, 1.0), smoothstep(0.12, 0.9, h) * 0.62);
+              vec2 cu = d.xz / (max(d.y, 0.0) + 0.14) * 0.055 + vec2(uTime * 0.0012, uTime * 0.0004);
+              float ci = texture2D(uNoise, cu).a * 0.62 + texture2D(uNoise, cu * 2.9 + 0.31).b * 0.38;
+              c = mix(c, vec3(1.0), smoothstep(0.54, 0.8, ci) * 0.34 * smoothstep(0.05, 0.34, h));
+              sunGlow = sunCol * (smoothstep(0.99955, 0.99985, s) * 2.6 + pow(s, 220.0) * 0.5 + pow(s, 12.0) * 0.2 + pow(s, 3.0) * 0.06);
+            }
+            c += sunGlow;
             gl_FragColor = vec4(c, 1.0);
+            #include <tonemapping_fragment>
             #include <colorspace_fragment>
           }`,
       }));
@@ -157,14 +182,13 @@ export class World {
     }
 
     // --- water ---
-    const wg = new THREE.PlaneGeometry(64, Z_END * 2, 16, 168);
-    wg.rotateX(-Math.PI / 2);
-    wg.translate(20, WATER_Y, 0);
+    // (both water meshes are sized to the level in setLevel)
+    this.fogU = { near: { value: FOG_NEAR }, far: { value: FOG_FAR } };
     this.waterMat = new THREE.ShaderMaterial({
       uniforms: {
         t: { value: 0 }, deep: { value: new THREE.Color(PAL.waterDeep) }, light: { value: new THREE.Color(PAL.waterLight) },
         fogColor: { value: new THREE.Color(PAL.fog) }, sunDir: { value: SUN_DIR },
-        fogNear: { value: FOG_NEAR }, fogFar: { value: FOG_FAR },
+        fogNear: this.fogU.near, fogFar: this.fogU.far,
       },
       vertexShader: `
         uniform float t; varying vec3 vW;
@@ -194,9 +218,12 @@ export class World {
           #include <colorspace_fragment>
         }`,
     });
-    this.water = new THREE.Mesh(wg, this.waterMat);
+    this.water = new THREE.Mesh(new THREE.BufferGeometry(), this.waterMat);
     this.water.frustumCulled = false;
     scene.add(this.water);
+    this.waterRich = new THREE.Mesh(new THREE.BufferGeometry(), richWaterMaterial(this.fogU));
+    this.waterRich.frustumCulled = false; this.waterRich.visible = false;
+    scene.add(this.waterRich);
 
     // river bed (dark, only seen through nothing; keeps the far ends closed)
     // --- distant mountains ---
@@ -213,7 +240,7 @@ export class World {
         P.add(new THREE.ConeGeometry(w, h, 5 + Math.floor(R() * 2), 1), col,
           Parts.mat(Math.cos(a) * rad + 20, h / 2 - 12, Math.sin(a) * rad, 0, R() * 3));
       }
-      const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, fog: false });
+      const mat = enrich(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, fog: false }), 'far');
       this.mountains = new THREE.Mesh(P.build(), mat);
       scene.add(this.mountains);
     }
@@ -258,13 +285,27 @@ export class World {
   setLevel(level, index) {
     if (this.levelGroup) {
       this.scene.remove(this.levelGroup);
-      const shared = vcMaterial();
-      this.levelGroup.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material && o.material !== shared) o.material.dispose(); });
+      const shared = [vcMaterial(), groundMaterial(), treeMaterial()];
+      this.levelGroup.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material && !shared.includes(o.material)) o.material.dispose(); });
     }
     const g = this.levelGroup = new THREE.Group();
     const gap = level.gap;
     const seedL = 11 + index * 2, seedR = 12 + index * 2;
-    const bankMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide });
+    const bankMat = enrich(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide }), 'ground');
+
+    // water, sized to this river: from behind one cliff foot to behind the other
+    {
+      const x0 = -14, x1 = gap + 14;
+      const wg = new THREE.PlaneGeometry(x1 - x0, Z_END * 2, Math.round((x1 - x0) / 4), 168);
+      wg.rotateX(-Math.PI / 2);
+      wg.translate((x0 + x1) / 2, WATER_Y, 0);
+      this.water.geometry.dispose(); this.water.geometry = wg;
+      const fl = bankFns(seedL).footX, fr = bankFns(seedR).footX;
+      this.waterRich.geometry.dispose();
+      this.waterRich.geometry = richWaterGeometry(x0, x1, Z_END, (x, z) => Math.min(x - fl(z), gap - fr(z) - x));
+      RICH.u.uGap.value = gap;
+      RICH.u.uPier.value.set(level.pier ? level.pier[0] * GRID : 0, 0, level.pier ? 1 : 0);
+    }
     const left = new THREE.Mesh(buildBank(seedL), bankMat);
     const right = new THREE.Mesh(buildBank(seedR), bankMat);
     right.scale.x = -1; right.position.x = gap;
@@ -345,7 +386,7 @@ export class World {
       P.box(4.4, 0.1, 0.1, px, -3.4, D + 1.55, PAL.woodDark, 0, 0, 0.75);
       P.box(4.4, 0.1, 0.1, px, -8.6, D - 1.55, PAL.woodDark, 0, 0, -0.75);
     }
-    const stat = new THREE.Mesh(P.build(), vcMaterial());
+    const stat = new THREE.Mesh(P.build(), groundMaterial());
     stat.receiveShadow = true; stat.castShadow = this.shadows;
     g.add(stat);
 
@@ -365,8 +406,8 @@ export class World {
       fp.add(new THREE.ConeGeometry(1.25, 2.4, 6), PAL.treeA, Parts.mat(0, 2.2, 0));
       fp.add(new THREE.ConeGeometry(0.95, 2.0, 6), PAL.treeB, Parts.mat(0, 3.5, 0, 0, 0.5));
       fp.add(new THREE.ConeGeometry(0.6, 1.5, 6), PAL.treeA, Parts.mat(0, 4.6, 0));
-      const foliage = new THREE.InstancedMesh(fp.build(), vcMaterial(), nT);
-      const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.22, 1.6, 5), new THREE.MeshLambertMaterial({ color: PAL.trunk, flatShading: true }), nT);
+      const foliage = new THREE.InstancedMesh(fp.build(), treeMaterial(), nT);
+      const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.22, 1.6, 5), enrich(new THREE.MeshLambertMaterial({ color: PAL.trunk, flatShading: true }), 'ground'), nT);
       const fL = bankFns(seedL), fR = bankFns(seedR);
       let n = 0, guard = 0;
       while (n < nT && guard++ < 4000) {
@@ -391,7 +432,7 @@ export class World {
       g.add(foliage, trunks);
 
       const nR = 46;
-      const rocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), new THREE.MeshLambertMaterial({ flatShading: true }), nR);
+      const rocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), enrich(new THREE.MeshLambertMaterial({ flatShading: true }), 'ground'), nR);
       for (let i = 0; i < nR; i++) {
         const inRiver = i < 16;
         let x, y, z;
@@ -407,6 +448,41 @@ export class World {
         rocks.setColorAt(i, _c.set(R() < 0.5 ? PAL.rockB : PAL.rockC).multiplyScalar(0.9 + R() * 0.2));
       }
       g.add(rocks);
+
+      // grass tufts near the road and along the cliff tops (Rich mode only): one instanced mesh
+      {
+        const nG = 7000;
+        // one tuft: five thin blades leaning outward
+        const bl = [];
+        for (let b = 0; b < 5; b++) {
+          const a = b * 1.2566 + 0.4, r = 0.05 + 0.03 * (b % 2), h = 0.26 + 0.07 * ((b * 3) % 4), ca = Math.cos(a), sa = Math.sin(a);
+          bl.push(ca * r - sa * 0.022, 0, sa * r + ca * 0.022, ca * r + sa * 0.022, 0, sa * r - ca * 0.022, ca * (r + h * 0.45), h, sa * (r + h * 0.45));
+        }
+        const gg = new THREE.BufferGeometry();
+        gg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(bl), 3));
+        // normals point up, so the blades take the same light as the ground they stand on
+        gg.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(bl.length).map((v, i) => (i % 3 === 1 ? 1 : 0)), 3));
+        const grass = new THREE.InstancedMesh(gg, enrich(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), 'grass'), nG);
+        const ga = new THREE.Color(PAL.grassA), gb = new THREE.Color(PAL.grassB);
+        let k = 0, tries = 0;
+        while (k < nG && tries++ < 20000) {
+          const side = R() < 0.5 ? 1 : -1, f = side === 1 ? fL : fR;
+          const z = (R() - 0.5) * 2 * 40;
+          if (Math.abs(z) < hw + 0.7) continue;                       // not on the road
+          const xl = f.edgeX(z) - 0.6 - Math.pow(R(), 1.7) * 46;
+          const y = f.height(xl, z);
+          if (y > 9) continue;
+          const sc = 0.75 + R() * 0.8;
+          _q.setFromAxisAngle(_s.set(0, 1, 0), R() * 6.28);
+          grass.setMatrixAt(k, _m.compose(_p.set(side === 1 ? xl : gap - xl, y - 0.03, z), _q, _s.set(sc, sc * (0.8 + R() * 0.6), sc)));
+          grass.setColorAt(k, _c.copy(ga).lerp(gb, vnoise(xl * 0.06, z * 0.06, (side === 1 ? seedL : seedR) + 5)).multiplyScalar(0.84 + R() * 0.2));
+          k++;
+        }
+        grass.count = k;
+        grass.visible = RICH.on;
+        this.grass = grass;
+        g.add(grass);
+      }
     }
 
     this.scene.add(g);
@@ -422,11 +498,25 @@ export class World {
     return g;
   }
 
+  // Switch between the Classic and the Rich look. Nothing is rebuilt: the shaders read one uniform.
+  setRich(on) {
+    RICH.on = on;
+    RICH.u.uRich.value = on ? 1 : 0;
+    this.water.visible = !on; this.waterRich.visible = on;
+    if (this.grass) this.grass.visible = on;
+    // a little more haze, and light balanced for the filmic tone curve
+    this.scene.fog.near = this.fogU.near.value = on ? 62 : FOG_NEAR;
+    this.scene.fog.far = this.fogU.far.value = on ? 340 : FOG_FAR;
+    this.hemi.intensity = on ? 1.7 : 1.75;
+    this.sun.intensity = on ? 3.0 : 2.5;
+  }
+
   platformZ(level) { return 13.5 * K + level.gap * 0.36; }
 
   update(dt, cameraWorldPos) {
     this.time += dt;
     this.waterMat.uniforms.t.value = this.time;
+    RICH.u.uTime.value = this.time;
     this.sky.position.copy(cameraWorldPos);
     if ((this._cf = (this._cf || 0) + 1) % 30 === 0) this.updateClouds(this.time);
   }

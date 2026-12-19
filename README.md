@@ -37,6 +37,17 @@ One grid cell is 3.5 m and the trucks are about 3 m tall, so a truss one cell ta
 
 There are three levels, each with a wider gap and a heavier truck: Creek Crossing (28 m, 4 t pickup), Canyon Road (42 m, 6 t box truck), and The Big River (56 m, 11 t dump truck, with a rock pier in the middle).
 
+## Graphics
+
+There are two looks, switched with **G**, the Graphics button at the top right, or the Graphics button on the title panel.
+
+- **Classic** is the flat low-poly look. It is the default on a flat screen.
+- **Rich** adds moving water with sky reflections, sun glint and foam, surface grain and rock layers, cloud shadows, haze, grass, and trees that sway. It is the default in VR.
+
+![The same drive in the Rich look](docs/rich.gif)
+
+Rich uses no extra render passes: it is a few texture lookups inside the shaders that already draw the scene, plus about 50,000 more triangles and one more draw call. The choice is remembered separately for VR and for flat screens. On a headset, sun shadows are off by default (`?shadows=1` turns them on); the truck gets a soft patch of shadow instead.
+
 ## Building rules
 
 - Joints snap to a 3.5 m grid. A member can be up to two cells long.
@@ -76,7 +87,7 @@ With one controller, the trigger is the gas and the grip is the brake.
 | Look around | Drag the mouse |
 | Cinematic camera (for recording) | C |
 | Autopilot, rebuild, horn | P, R, H |
-| Music, vignette | M, V |
+| Music, vignette, graphics | M, V, G |
 
 ## Run locally
 
@@ -96,14 +107,14 @@ Push this folder to a repository, then go to Settings → Pages → Deploy from 
 node tests/physics.test.mjs          # truss simulation, no browser needed
 npm i -D playwright iwer && npx playwright install chromium
 node tests/browser.test.mjs          # desktop play-through, ?test=1, emulated Quest 3 session
-node tests/make-readme-gifs.mjs      # re-records the four animations above (needs ffmpeg)
+node tests/make-readme-gifs.mjs      # re-records the animations above (needs ffmpeg)
 ```
 
 The physics test also drives about 50 player-style bridges from `tests/regression.json`: trusses that must hold at every speed, and bare decks, rope decks and half-finished trusses that must fail.
 
 Opening the page with `?test=1` builds a strong and a weak bridge on every level and drives both.
 
-If the frame rate drops on the headset, add `?mirrors=0` to the address to turn off the live mirrors.
+If the frame rate drops on the headset, switch Graphics to Classic on the title panel, and add `?mirrors=0` to the address to turn off the live mirrors.
 
 ## Credits
 

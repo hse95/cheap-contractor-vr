@@ -59,14 +59,17 @@ function drawCluster(ctx, W, H, d) {
 function drawDisplay(ctx, W, H, d) {
   ctx.fillStyle = '#1d1f30'; roundRect(ctx, 0, 0, W, H, 22); ctx.fill();
   ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-  ctx.fillStyle = CSS.muted; ctx.font = `600 ${H * 0.13}px ${FONT}`;
-  ctx.fillText(d.title, W * 0.06, H * 0.17);
-  ctx.fillStyle = d.warn ? CSS.red : CSS.cream; ctx.font = `800 ${H * 0.22}px ${FONT}`;
-  ctx.fillText(d.line1, W * 0.06, H * 0.45);
-  ctx.fillStyle = CSS.sand; ctx.font = `600 ${H * 0.14}px ${FONT}`;
-  ctx.fillText(d.line2, W * 0.06, H * 0.73);
-  ctx.fillStyle = CSS.muted; ctx.font = `500 ${H * 0.105}px ${FONT}`;
-  ctx.fillText(d.hint, W * 0.06, H * 0.9);
+  // each line shrinks to fit the screen, so long text is never cut off
+  const line = (txt, weight, size, y, color) => {
+    ctx.fillStyle = color; ctx.font = `${weight} ${size}px ${FONT}`;
+    const w = ctx.measureText(txt).width, max = W * 0.88;
+    if (w > max) ctx.font = `${weight} ${size * max / w}px ${FONT}`;
+    ctx.fillText(txt, W * 0.06, y);
+  };
+  line(d.title, 600, H * 0.13, H * 0.17, CSS.muted);
+  line(d.line1, 800, H * 0.22, H * 0.45, d.warn ? CSS.red : CSS.cream);
+  line(d.line2, 600, H * 0.14, H * 0.73, CSS.sand);
+  line(d.hint, 500, H * 0.105, H * 0.9, CSS.muted);
 }
 
 export class Truck {

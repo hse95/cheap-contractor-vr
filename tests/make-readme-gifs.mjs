@@ -40,9 +40,13 @@ await page.evaluate(() => { try { localStorage.clear(); } catch (e) {} });
 await page.reload();
 await page.waitForFunction(() => window.__game && window.__game.state === 'title');
 
-let dir = null, n = 0;
-const begin = name => { dir = path.join(TMP, name); fs.mkdirSync(dir, { recursive: true }); n = 0; };
+// ONLY=rich (for example) records just that clip; the other scenes still play, without capturing
+const ONLY = process.env.ONLY || '';
+let dir = null, n = 0, cur = '';
+const skip = () => ONLY && cur !== ONLY;
+const begin = name => { cur = name; dir = path.join(TMP, name); fs.mkdirSync(dir, { recursive: true }); n = 0; };
 const frame = async (count = 1) => {
+  if (skip()) return;
   const url = await page.evaluate(() => { __game.render(); return __game.internals.renderer.domElement.toDataURL('image/jpeg', 0.92); });
   const buf = Buffer.from(url.split(',')[1], 'base64');
   for (let k = 0; k < count; k++) fs.writeFileSync(path.join(dir, `f${String(n++).padStart(4, '0')}.jpg`), buf);
@@ -53,6 +57,7 @@ const info = () => page.evaluate(() => __game.info);
 const play = async (seconds, speed = 1) => { for (let t = 0; t < seconds - 1e-6; t += speed / FPS) { await step(speed / FPS); await frame(); } };
 const until = async (pred, speed = 1, max = 400) => { for (let k = 0; k < max && !(await pred(await info())); k++) { await step(speed / FPS); await frame(); } };
 const end = name => {
+  if (skip()) return;
   const out = path.join(DOCS, name + '.gif');
   execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-framerate', String(FPS), '-i', path.join(dir, 'f%04d.jpg'),
     '-vf', 'scale=560:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle', out]);
@@ -124,6 +129,24 @@ await until(i => i.panel, 1.0);
 await play(1.6);
 await frame(14);
 end('fail');
+
+// ---------- 5. rich: the same drive in the Rich look ----------
+await page.evaluate(() => { if (!__game.info.rich) __game.toggleGraphics(); __game.start(0); });
+await step(1.0);
+await page.evaluate(() => { __game.load('strong'); });
+await step(1.2);
+await page.evaluate(() => { __game.autopilot(true); __game.tryIt(); });
+for (let k = 0; k < 300 && (await info()).state !== 'drive'; k++) await step(0.05);
+await step(1.2);
+{
+  const gap = await page.evaluate(() => __game.internals.game.level.gap);
+  begin('rich');
+  await until(i => i.truckX > gap * 0.3, 1.4);
+  await page.evaluate(() => __game.setCam('cinematic'));
+  await until(i => i.truckX > gap * 0.95, 1.4);
+  await frame(6);
+  end('rich');
+}
 
 await browser.close();
 server.close();

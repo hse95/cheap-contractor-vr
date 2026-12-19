@@ -11,7 +11,7 @@ import { Input } from './input.js';
 import { UI, Panel, Button, text, ICONS } from './ui.js';
 import { AudioSys } from './audio.js';
 import { Particles, Ripples, ScreenFx } from './effects.js';
-import { Tweens, TextPlane, FONT, clamp, damp, money, stressColor, easeInOut, roundRect } from './util.js';
+import { Tweens, TextPlane, FONT, clamp, damp, money, stressColor, easeInOut, roundRect, canvasTexture } from './util.js';
 import { strongDesign, weakDesign } from './designs.js';
 import { runSelfTest } from './testhook.js';
 
@@ -20,7 +20,7 @@ const TEST = params.has('test');
 const MANUAL = params.has('manual') || TEST;      // tests step the game themselves
 const isQuest = /OculusBrowser|Quest|Pico/i.test(navigator.userAgent);
 const lowPower = isQuest || /Android|iPhone|iPad/i.test(navigator.userAgent);
-const SHADOWS = !lowPower && params.get('shadows') !== '0';
+const SHADOWS = params.has('shadows') ? params.get('shadows') !== '0' : !lowPower;   // ?shadows=1 forces them on a headset
 const MIRRORS = params.get('mirrors') !== '0';
 
 const store = {
@@ -61,6 +61,7 @@ const settings = {
   music: store.get('music', true),
   vignette: store.get('vignette', true),
   tilt: store.get('tilt', true),
+  rich: false,                       // set by applyGraphics
 };
 audio.musicOn = settings.music;
 input.tiltSteer = settings.tilt;
@@ -152,7 +153,7 @@ function setView(v, blend = 1.2, then) {
 // ---------- UI panels ----------
 const hud = {
   hint: document.getElementById('hint'), vr: document.getElementById('btn-vr'), music: document.getElementById('btn-music'),
-  cam: document.getElementById('btn-cam'), overlay: document.getElementById('overlay'),
+  cam: document.getElementById('btn-cam'), overlay: document.getElementById('overlay'), gfx: document.getElementById('btn-gfx'),
 };
 
 function onOff(b) { return b ? 'On' : 'Off'; }
@@ -176,17 +177,37 @@ const levelBtns = LEVELS.map((L, i) => titlePanel.addButton(new Button({
   w: 0.16, h: 0.13, label: String(i + 1), size: 0.055, bg: CSS.navy, fg: CSS.cream,
   onClick: () => { setLevel(i); refreshTitle(); },
 }), -0.2 + i * 0.19, -0.2));
-const optMusic = titlePanel.addButton(new Button({ w: 0.46, h: 0.11, size: 0.036, bg: CSS.navy, fg: CSS.cream, onClick: () => toggleMusic() }), -0.5, -0.37);
-const optVig = titlePanel.addButton(new Button({ w: 0.46, h: 0.11, size: 0.036, bg: CSS.navy, fg: CSS.cream, onClick: () => { settings.vignette = !settings.vignette; store.set('vignette', settings.vignette); refreshTitle(); } }), 0, -0.37);
-const optTilt = titlePanel.addButton(new Button({ w: 0.46, h: 0.11, size: 0.036, bg: CSS.navy, fg: CSS.cream, onClick: () => { settings.tilt = !settings.tilt; input.tiltSteer = settings.tilt; store.set('tilt', settings.tilt); refreshTitle(); } }), 0.5, -0.37);
+// options: two rows of two, text large enough to read in a headset
+const optMusic = titlePanel.addButton(new Button({ w: 0.7, h: 0.088, size: 0.04, bg: CSS.navy, fg: CSS.cream, onClick: () => toggleMusic() }), -0.365, -0.326);
+const optVig = titlePanel.addButton(new Button({ w: 0.7, h: 0.088, size: 0.04, bg: CSS.navy, fg: CSS.cream, onClick: () => { settings.vignette = !settings.vignette; store.set('vignette', settings.vignette); refreshTitle(); } }), 0.365, -0.326);
+const optTilt = titlePanel.addButton(new Button({ w: 0.7, h: 0.088, size: 0.04, bg: CSS.navy, fg: CSS.cream, onClick: () => { settings.tilt = !settings.tilt; input.tiltSteer = settings.tilt; store.set('tilt', settings.tilt); refreshTitle(); } }), -0.365, -0.424);
+const optGfx = titlePanel.addButton(new Button({ w: 0.7, h: 0.088, size: 0.04, bg: CSS.navy, fg: CSS.cream, onClick: () => toggleGraphics() }), 0.365, -0.424);
 scene.add(titlePanel);
 function refreshTitle() {
   levelBtns.forEach((b, i) => b.set({ active: i === game.levelIndex, bg: i === game.levelIndex ? CSS.cream : CSS.navy, fg: i === game.levelIndex ? CSS.navyDark : CSS.cream }));
   optMusic.set({ label: 'Music: ' + onOff(settings.music) });
   optVig.set({ label: 'Vignette: ' + onOff(settings.vignette) });
   optTilt.set({ label: 'Tilt steer: ' + onOff(settings.tilt) });
+  optGfx.set({ label: 'Graphics: ' + (settings.rich ? 'Rich' : 'Classic') });
   hud.music.textContent = 'Music: ' + onOff(settings.music);
+  hud.gfx.textContent = 'Graphics: ' + (settings.rich ? 'Rich' : 'Classic');
 }
+// Graphics: Classic is the flat low-poly look. Rich adds moving water with reflections and foam,
+// surface grain, cloud shadows, haze, swaying trees and grass, and softer highlights.
+// The choice is kept separately for VR (Rich by default) and a flat screen (Classic by default).
+const gfxKey = () => (presenting() ? 'gfx.vr' : 'gfx.desk');
+function applyGraphics() {
+  const forced = params.get('gfx');
+  const on = forced ? forced === 'rich' : !!store.get(gfxKey(), presenting());
+  settings.rich = on;
+  world.setRich(on);
+  // (the neutral curve keeps the palette's colours and only rolls off the brightest highlights)
+  renderer.toneMapping = on ? THREE.NeutralToneMapping : THREE.NoToneMapping;
+  renderer.toneMappingExposure = 1.0;
+  refreshTitle();
+}
+function toggleGraphics() { store.set(gfxKey(), !settings.rich); applyGraphics(); }
+
 function toggleMusic() {
   settings.music = !settings.music; store.set('music', settings.music);
   audio.setMusic(settings.music); refreshTitle(); refreshToolbar();
@@ -343,6 +364,7 @@ function placeResultPanel(first) {
 }
 
 // ---------- level / flow ----------
+let blobTex = null;
 function setLevel(i) {
   game.levelIndex = i; game.level = LEVELS[i];
   store.set('level', i);
@@ -352,6 +374,21 @@ function setLevel(i) {
   if (game.truck) { scene.remove(game.truck.group); game.truck.dispose(); }
   game.truck = new Truck(game.level.truck, mirrorRT ? mirrorRT.texture : null);
   scene.add(game.truck.group);
+  game.truckShadow = null;
+  if (!SHADOWS) {
+    // No shadow maps on a headset: a soft dark patch under the truck keeps it on the ground.
+    if (!blobTex) {
+      const ct = canvasTexture(64, 64), g = ct.ctx.createRadialGradient(32, 32, 4, 32, 32, 31);
+      g.addColorStop(0, 'rgba(0,0,0,0.5)'); g.addColorStop(0.6, 'rgba(0,0,0,0.3)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      ct.ctx.fillStyle = g; ct.ctx.fillRect(0, 0, 64, 64); ct.tex.needsUpdate = true;
+      blobTex = ct.tex;
+    }
+    const sh = new THREE.Mesh(new THREE.PlaneGeometry(3.5, game.truck.length + 1.8),
+      new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    sh.rotation.x = -Math.PI / 2; sh.position.y = 0.075; sh.renderOrder = 1;
+    game.truck.group.add(sh);
+    game.truckShadow = sh;
+  }
   game.sim = null; game.psi = 0; game.z = 0;
   poseTruck();
   game.truckTop = new THREE.Box3().setFromObject(game.truck.group).max.y;      // overall height (the truck stands on y = 0 here)
@@ -375,7 +412,10 @@ function gotoTitle() {
   clearRun();
   game.state = 'title'; game.stateT = 0;
   builder.show(false); toolbar.hide();
-  titlePanel.show(); refreshTitle();
+  // coming back from the truck on a flat screen, the panel waits until the camera has flown back
+  if (game.view !== 'platform' && !presenting()) { titlePanel.hide(); tweens.after(1.35, () => { if (game.state === 'title') titlePanel.show(); }); }
+  else titlePanel.show();
+  refreshTitle();
   game.extrude = 1;
   setView('platform', 1.4);
   setHint('title');
@@ -511,7 +551,7 @@ function nextLevel() {
 
 function setHint(key) {
   const H = {
-    title: 'Click Start to play\nM: music\nOn a headset: Enter VR',
+    title: 'Click Start to play\nM: music  ·  G: graphics\nOn a headset: Enter VR',
     build: 'Drag joint to joint: build\nRight-click: delete\n1 Road · 2 Steel · X Delete\nZ Undo · Enter: Try it',
     drive: 'W gas · S brake / reverse\nA D steer · drag: look around\nC camera · P autopilot\nR rebuild · H horn',
   };
@@ -836,8 +876,14 @@ function update(dt) {
   ui.update(dt, input.pointers);
   for (const p of input.pointers) if (p.uiPanel) p.hitDist = p.uiDist;
 
+  if (game.truckShadow) game.truckShadow.visible = !(game.sim && (game.sim.truck.airT > 0.2 || game.sim.truck.inWater));
+
+  // the music steps back while the engine is running
+  audio.duckMusic(game.state === 'drive' || game.state === 'launch' ? 0.5 : 1);
+
   // global keys / buttons
   if (input.pressed('KeyM')) toggleMusic();
+  if (input.pressed('KeyG')) toggleGraphics();
   if (input.pressed('KeyV')) { settings.vignette = !settings.vignette; store.set('vignette', settings.vignette); refreshTitle(); }
   if (xr && input.xrDown(3)) placeXR();
   if (xr && !game.xrPlaced) {
@@ -964,6 +1010,7 @@ renderer.xr.addEventListener('sessionstart', () => {
   hud.overlay.classList.add('in-vr');
   hud.vr.textContent = 'Exit VR';
   game.xrPlaced = false; game.xrWait = 0;
+  applyGraphics();
   if (game.state === 'build') builder.baseHint = 'Trigger: drag from a joint to a grid point.  Grip: delete.  B / Y: undo.';
 });
 renderer.xr.addEventListener('sessionend', () => {
@@ -972,6 +1019,7 @@ renderer.xr.addEventListener('sessionend', () => {
   camera.fov = 68; camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
   fx.snapFade(0);
+  applyGraphics();
   placeToolbar();
   if (game.state === 'build') builder.baseHint = 'Drag from a joint to a grid point.  Right-click deletes.';
 });
@@ -981,6 +1029,7 @@ if (navigator.xr && navigator.xr.isSessionSupported) {
 hud.vr.addEventListener('click', () => enterVR().catch(err => { console.warn('WebXR session failed:', err.message); hud.hint.textContent = 'Could not start VR: ' + err.message; }));
 hud.music.addEventListener('click', () => { audio.start(); toggleMusic(); });
 hud.cam.addEventListener('click', () => toggleCam());
+hud.gfx.addEventListener('click', () => toggleGraphics());
 
 // ---------- test / automation API ----------
 const api = window.__game = {
@@ -993,7 +1042,7 @@ const api = window.__game = {
       members: builder.members.length, truckX: tr ? tr.wheels[1].x : START_X, truckY: tr ? tr.wheels[1].y : 0.55,
       speed: tr ? tr.speed : 0, maxStress: s ? s.maxRatio : 0, stressNow: s ? s.maxRatioNow : 0, broken: s ? s.brokenCount : 0,
       inWater: tr ? tr.inWater : false, finished: tr ? tr.finished : false, success: game.success,
-      panel: game.panelShown, time: game.time, xr: presenting(), truckTop: game.truckTop,
+      panel: game.panelShown, time: game.time, xr: presenting(), truckTop: game.truckTop, rich: settings.rich,
       get truckTopNow() { return new THREE.Box3().setFromObject(game.truck.group).max.y; }, drawCalls: renderer.info.render.calls, tris: renderer.info.render.triangles,
     };
   },
@@ -1004,11 +1053,13 @@ const api = window.__game = {
   autopilot(on) { game.autopilot = on; },
   designs: { strong: strongDesign, weak: weakDesign },
   setCam(mode) { if (game.camMode !== mode) toggleCam(); },
-  internals: { game, builder, view, input, renderer, scene, camera, rig, world, player, cam, ui, titlePanel, toolbar, resultPanel, audio, fx },
+  toggleGraphics,
+  internals: { game, builder, view, settings, store, input, renderer, scene, camera, rig, world, player, cam, ui, titlePanel, toolbar, resultPanel, audio, fx },
 };
 
 // ---------- boot ----------
 setLevel(game.levelIndex);
+applyGraphics();
 gotoTitle();
 cam.blendT = 1;
 refreshTitle();

@@ -1,5 +1,6 @@
 // Small helpers: math, RNG, geometry merging, canvas textures, tweens.
 import * as THREE from 'three';
+import { enrich } from './rich.js';
 
 export const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 export const lerp = (a, b, t) => a + (b - a) * t;
@@ -82,7 +83,7 @@ export class Parts {
 
 let _matVC = null;
 export function vcMaterial() {
-  if (!_matVC) _matVC = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  if (!_matVC) _matVC = enrich(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }), 'metal');
   return _matVC;
 }
 
