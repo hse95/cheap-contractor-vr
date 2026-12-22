@@ -45,8 +45,11 @@ export class AudioSys {
     this.nextT = ctx.currentTime + 0.3;
     this.timer = setInterval(() => this._schedule(), 200);
     if (ctx.state === 'suspended') ctx.resume();
+    // no engine drone or music from a hidden tab
+    document.addEventListener('visibilitychange', () => { if (document.hidden) ctx.suspend(); else ctx.resume(); });
   }
 
+  star(i) { this._tone('triangle', 660 * Math.pow(1.26, i), 660 * Math.pow(1.26, i), 0.5, 0.16, 0, this.sfx, 0.01); this._tone('sine', 1320 * Math.pow(1.26, i), 1320 * Math.pow(1.26, i), 0.7, 0.07, 0.03); }
   get t() { return this.ctx.currentTime; }
 
   _env(gainNode, t0, a, peak, d) {

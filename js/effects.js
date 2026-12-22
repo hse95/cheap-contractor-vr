@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { WATER_Y, PAL } from './config.js';
 import { clamp } from './util.js';
+import { RICH } from './rich.js';
 
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
 const _e = new THREE.Euler(), _c = new THREE.Color();
@@ -11,7 +12,7 @@ export class Particles {
     this.cap = cap;
     this.mesh = new THREE.InstancedMesh(
       new THREE.BoxGeometry(1, 1, 1),
-      new THREE.MeshLambertMaterial({ flatShading: true }), cap);
+      new THREE.MeshLambertMaterial({ flatShading: true, emissive: 0x5a6468 }), cap);      // (a little own light: spray stays bright in the canyon's shade)
     this.mesh.frustumCulled = false;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.p = [];
@@ -36,7 +37,8 @@ export class Particles {
     this.mesh.setColorAt(i, _c.set(o.color ?? 0xffffff));
     this.mesh.instanceColor.needsUpdate = true;
   }
-  update(dt) {
+  // eye: camera position. Anything close to it is drawn smaller, so no block ever fills the view.
+  update(dt, eye) {
     let alive = 0;
     for (let i = 0; i < this.cap; i++) {
       const p = this.p[i];
@@ -53,7 +55,8 @@ export class Particles {
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
       p.rx += p.rs * dt; p.ry += p.rs * 0.7 * dt;
       const k = p.life / p.max;
-      const s = p.size * (1 + p.grow * (1 - k)) * Math.min(1, k * 3.5) * Math.min(1, (1 - k) * 12 + 0.2);
+      let s = p.size * (1 + p.grow * (1 - k)) * Math.min(1, k * 3.5) * Math.min(1, (1 - k) * 12 + 0.2);
+      if (eye) s *= clamp((Math.hypot(p.x - eye.x, p.y - eye.y, p.z - eye.z) - 0.7) / 4.5, 0, 1);
       _e.set(p.rx, p.ry, 0);
       _m.compose(_p.set(p.x, p.y, p.z), _q.setFromEuler(_e), _s.set(s, s * p.flat, s));
       this.mesh.setMatrixAt(i, _m);
@@ -106,11 +109,11 @@ export class Particles {
         size: 0.08 + Math.random() * 0.12, life: 0.7 + Math.random() * 0.4, g: 11, water: true, color: 0xffffff });
     }
   }
-  dust(x, y, z, n = 6, color = 0xd9c4a5, spread = 1) {
+  dust(x, y, z, n = 6, color = 0xd9c4a5, spread = 1, grow = 1.6) {
     for (let i = 0; i < n; i++) {
       this.spawn({ x: x + (Math.random() - 0.5) * 0.5 * spread, y: y + Math.random() * 0.15, z: z + (Math.random() - 0.5) * 0.6 * spread,
         vx: (Math.random() - 0.5) * 1.6 * spread, vy: 0.5 + Math.random() * 1.1, vz: (Math.random() - 0.5) * 1.6 * spread,
-        size: 0.1 + Math.random() * 0.16, life: 0.6 + Math.random() * 0.6, g: -0.4, drag: 2.2, color, grow: 1.6, spin: 1.5 });
+        size: 0.1 + Math.random() * 0.16, life: 0.6 + Math.random() * 0.6, g: -0.4, drag: 2.2, color, grow, spin: 1.5 });
     }
   }
   sparks(x, y, z, n = 14, color = 0xfff0b3) {
@@ -137,14 +140,31 @@ export class Particles {
   }
 }
 
+// Expanding rings on the water: a thin, soft, broken line of foam (drawn in a shader so the line
+// keeps the same width while the ring grows).
 export class Ripples {
   constructor(scene, n = 12) {
     this.items = [];
-    const geo = new THREE.RingGeometry(0.86, 1, 48);
+    const geo = new THREE.PlaneGeometry(2, 2);
     geo.rotateX(-Math.PI / 2);
     for (let i = 0; i < n; i++) {
-      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, fog: false }));
-      mesh.visible = false; mesh.renderOrder = 2;
+      const mesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false,
+        uniforms: { R: { value: 1 }, op: { value: 0 }, seed: { value: 0 }, uNoise: RICH.u.uNoise },
+        vertexShader: 'varying vec2 vP; uniform float R; void main(){ vP = position.xz * (R + 1.0); gl_Position = projectionMatrix * modelViewMatrix * vec4(vP.x, 0.0, vP.y, 1.0); }',
+        fragmentShader: `
+          varying vec2 vP; uniform float R, op, seed; uniform sampler2D uNoise;
+          void main(){
+            float r = length(vP), w = 0.16 + 0.03 * R;
+            float n = texture2D(uNoise, vP * 0.11 + seed).b;
+            float d = (r - R + (n - 0.5) * 0.7) / w;
+            float a = exp(-d * d) + 0.35 * exp(-(d + 2.6) * (d + 2.6) * 0.5);     // the crest and a fainter wake inside it
+            a *= 0.35 + 0.9 * smoothstep(0.38, 0.62, n);
+            gl_FragColor = vec4(1.0, 1.0, 1.0, clamp(a, 0.0, 1.0) * op);
+            #include <colorspace_fragment>
+          }`,
+      }));
+      mesh.visible = false; mesh.renderOrder = 2; mesh.frustumCulled = false;
       scene.add(mesh);
       this.items.push({ mesh, t: 0, dur: 1, r: 1, delay: 0 });
     }
@@ -153,7 +173,9 @@ export class Ripples {
   add(x, z, r = 6, dur = 2.2, delay = 0) {
     const it = this.items[this.next]; this.next = (this.next + 1) % this.items.length;
     it.t = -delay; it.dur = dur; it.r = r;
-    it.mesh.position.set(x, WATER_Y + 0.16, z);
+    // (above the wave crests of the Rich water, close to the flat Classic water)
+    it.mesh.position.set(x, WATER_Y + (RICH.on ? 0.3 : 0.14), z);
+    it.mesh.material.uniforms.seed.value = Math.random();
     it.mesh.visible = false;
     it.active = true;
   }
@@ -172,8 +194,8 @@ export class Ripples {
       if (k >= 1) { it.active = false; it.mesh.visible = false; continue; }
       it.mesh.visible = true;
       const s = 0.4 + it.r * (1 - Math.pow(1 - k, 2.2));
-      it.mesh.scale.set(s, 1, s);
-      it.mesh.material.opacity = 0.75 * (1 - k) * Math.min(1, k * 8);
+      it.mesh.material.uniforms.R.value = s;
+      it.mesh.material.uniforms.op.value = 0.85 * (1 - k) * Math.min(1, k * 8);
     }
   }
 }

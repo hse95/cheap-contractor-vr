@@ -43,7 +43,10 @@ export class Button {
       roundRect(ctx, pad + ctx.lineWidth / 2, pad * 0.6 + ctx.lineWidth / 2, W - pad * 2 - ctx.lineWidth, H - pad * 2.4 - ctx.lineWidth, r - 2); ctx.stroke();
     }
     const fg = this.disabled ? '#c9cad6' : this.fg;
-    const cy = (H - pad * 1.8) / 2;
+    // optional row of three small stars along the bottom edge (level buttons)
+    const starred = this.stars >= 0;
+    const cy = (H - pad * 1.8) / 2 - (starred ? H * 0.12 : 0);
+    if (starred) for (let i = 0; i < 3; i++) star(ctx, W / 2 + (i - 1) * H * 0.24, H * 0.72, H * 0.085, i < this.stars, this.active ? CSS.terracotta : CSS.sand);
     const fs = this.size * PPM;
     ctx.font = `700 ${Math.round(fs)}px ${FONT}`;
     let tw = ctx.measureText(this.label).width;
@@ -199,6 +202,31 @@ export function text(ctx, str, x, y, sizePx, color = CSS.cream, weight = 700, al
   ctx.font = `${weight} ${Math.round(sizePx)}px ${FONT}`;
   ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'middle';
   ctx.fillText(str, x, y);
+}
+
+// Five-pointed star; empty ones are drawn as a dim outline shape.
+export function star(ctx, cx, cy, r, on, color = CSS.sand) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 5, q = i % 2 ? r * 0.45 : r;
+    ctx.lineTo(cx + Math.cos(a) * q, cy + Math.sin(a) * q);
+  }
+  ctx.closePath();
+  ctx.lineJoin = 'round'; ctx.lineWidth = r * 0.22;
+  ctx.fillStyle = ctx.strokeStyle = on ? color : 'rgba(255,255,255,0.16)';
+  ctx.fill(); if (on) ctx.stroke();
+}
+// Draws text in at most `lines` lines inside maxW; returns the y of the last line.
+export function wrapText(ctx, str, x, y, maxW, lineH, sizePx, color, weight = 600, align = 'left') {
+  ctx.font = `${weight} ${Math.round(sizePx)}px ${FONT}`;
+  ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  let line = '';
+  for (const w of str.split(' ')) {
+    const t = line ? line + ' ' + w : w;
+    if (line && ctx.measureText(t).width > maxW) { ctx.fillText(line, x, y); y += lineH; line = w; } else line = t;
+  }
+  ctx.fillText(line, x, y);
+  return y;
 }
 
 // simple vector icons (drawn, so no emoji fonts are needed)

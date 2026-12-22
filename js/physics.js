@@ -40,6 +40,7 @@ export class TrussSim {
     this.maxRatio = 0;       // highest stress ratio seen so far
     this.maxRatioNow = 0;    // highest stress ratio right now
     this.brokenCount = 0;
+    this.first = null;       // the first member to break: { k, mode, L, f, ... } (see breakMember)
     this.plops = 0;
     this.pier = level.pier ? { x: level.pier[0] * GRID, top: level.pier[1] * GRID, hw: 1.45 } : null;
 
@@ -68,8 +69,10 @@ export class TrussSim {
       na.m += mm / 2; nb.m += mm / 2;
       this.members.push({
         a, b, L0, type, road: type === 'road', comp: L0 / mat.EA,
-        capT: cap.t, capC: cap.c, f: 0, ratio: 0, shown: 0, kr: 0,
-        broken: false, debris: false, mass: mm,
+        capT: cap.t, capC: cap.c, f: 0, ratio: 0, shown: 0, kr: 0, kj: -1, bent: false,
+        // worst moment of the run while the bridge was still whole: ratio, force (+ tension, - compression), bending
+        peak: 0, peakF: 0, peakBent: false,
+        broken: false, debris: false, mass: mm, open: 0,        // open: time the road split open (see the end of substep)
       });
     }
     // Road lines: pairs of road members that meet at a joint and continue each other
@@ -96,7 +99,7 @@ export class TrussSim {
       wb: t.wb, mass: t.mass, accel: t.accel,
       wheels: [mk(START_X - t.wb, t.mass * 0.55), mk(START_X, t.mass * 0.45)],
       speed: 0, odo: 0, inWater: false, splashed: false, finished: false,
-      airborne: false, impact: 0, airT: 0, lowT: 0, bogT: 0, wrecked: false,
+      dropped: false, airborne: false, impact: 0, airT: 0, lowT: 0, bogT: 0, wrecked: false,
     };
   }
 
@@ -246,8 +249,8 @@ export class TrussSim {
       let d = Math.abs(this.kinkAngle(K) - K.rest);
       if (d > Math.PI) d = 2 * Math.PI - d;
       K.k += (d / KINK_MAX - K.k) * fk;
-      if (K.k > K.A.kr) K.A.kr = K.k;
-      if (K.k > K.B.kr) K.B.kr = K.k;
+      if (K.k > K.A.kr) { K.A.kr = K.k; K.A.kj = K.j; }
+      if (K.k > K.B.kr) { K.B.kr = K.k; K.B.kj = K.j; }
     }
     let now = 0;
     for (let i = 0; i < members.length; i++) {
@@ -267,12 +270,14 @@ export class TrussSim {
       if (m.debris) continue;
       m.f += (m.fi - m.f) * fk;
       let ratio = m.f >= 0 ? m.f / m.capT : -m.f / m.capC;
-      if (m.kr > ratio) ratio = m.kr;            // bent too far at a deck joint
+      m.bent = m.kr > ratio;                     // bent too far at a deck joint
+      if (m.bent) ratio = m.kr;
       m.kr = 0;
+      if (this.brokenCount === 0 && ratio > m.peak) { m.peak = ratio; m.peakF = m.f; m.peakBent = m.bent; }
       m.ratio = ratio;
       m.shown += (ratio - m.shown) * Math.min(1, h / 0.05);
       if (ratio > now) now = ratio;
-      if (ratio > 1) this.breakMember(m);
+      if (ratio > 1) this.breakMember(m, i);
     }
     this.maxRatioNow = now;
     if (now > this.maxRatio) this.maxRatio = Math.min(now, 1);
@@ -306,6 +311,22 @@ export class TrussSim {
         p.vx = vt * tx + vn * p.nx; p.vy = vt * ty + vn * p.ny;
       }
       vsum += p.vx * ax + p.vy * ay;
+    }
+    // The bridge has failed and the truck is on its way down (steep, or well below road level): the
+    // road around it splits open along the middle, so the truck drops through nose first instead of
+    // riding the broken deck, and the driver sees the water and not a slab of road.
+    if (!truck.dropped && this.brokenCount > 0 && !truck.finished && !truck.inWater) {
+      const lo = Math.min(r.y, f.y);
+      if ((lo < -1.2 && Math.abs(ay) > 0.48) || lo < -3) { truck.dropped = true; this.events.push({ type: 'open', x: (r.x + f.x) / 2, y: (r.y + f.y) / 2 }); }
+    }
+    if (truck.dropped) {
+      const tx = (r.x + f.x) / 2, ty = (r.y + f.y) / 2;
+      for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (m.type !== 'road' || m.open || m.broken) continue;
+        const a = nodes[m.a], b = nodes[m.b];
+        if (Math.hypot((a.x + b.x) / 2 - tx, (a.y + b.y) / 2 - ty) < 9) { m.open = this.time; m.road = false; }
+      }
     }
     truck.airborne = !any;
     if (!any && !truck.inWater) {
@@ -403,11 +424,22 @@ export class TrussSim {
     const ux = a.x - c.x, uy = a.y - c.y, vx = b.x - c.x, vy = b.y - c.y;
     return Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
   }
-  breakMember(m) {
+  breakMember(m, k) {
     m.broken = true;
     this.brokenCount++;
     const nodes = this.nodes;
     const a = nodes[m.a], b = nodes[m.b];
+    if (!this.first) {
+      const j = m.bent ? nodes[m.kj] : null;
+      this.first = {
+        k, type: m.type, L: m.L0, f: m.f, t: this.time,
+        mode: m.bent ? 'bend' : m.f > 0 ? 'tension' : 'compression',
+        capShare: m.capC / m.capT,                       // how much strength its length leaves it in compression
+        joint: j ? [j.gi, j.gj] : null,                  // the deck joint that bent
+        x: j ? j.x : (a.x + b.x) / 2, y: j ? j.y : (a.y + b.y) / 2,
+        truckX: this.truck.wheels[1].x,
+      };
+    }
     const mk = (t) => {
       const n = node(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, false);
       n.vx = a.vx + (b.vx - a.vx) * t; n.vy = a.vy + (b.vy - a.vy) * t;

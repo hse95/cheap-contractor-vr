@@ -1,19 +1,22 @@
 // Cheap Contractor VR - game flow: title -> build -> drive -> result.
 // Runs in WebXR (Quest 3 browser) and on desktop with mouse + keyboard.
 import * as THREE from 'three';
-import { LEVELS, PAL, CSS, GRID, K, GRID_MAX_J, DECK_W, WATER_Y, MAT, FAIL_LINES, WIN_LINES, VERSION } from './config.js';
+import { LEVELS, PAL, CSS, GRID, K, GRID_MAX_J, DECK_W, WATER_Y, MAT, FAIL_LINES, WIN_LINES, VERSION, starsFor } from './config.js';
 import { TrussSim, START_X } from './physics.js';
 import { World } from './world.js';
 import { BridgeView, braceModel, drawBraces, braceGrow, braceFresh, BRACE_T } from './bridge3d.js';
 import { Builder } from './builder.js';
 import { Truck } from './truck.js';
 import { Input } from './input.js';
-import { UI, Panel, Button, text, ICONS } from './ui.js';
+import { UI, Panel, Button, text, star, wrapText, ICONS } from './ui.js';
 import { AudioSys } from './audio.js';
 import { Particles, Ripples, ScreenFx } from './effects.js';
 import { Tweens, TextPlane, FONT, clamp, damp, money, stressColor, easeInOut, roundRect, canvasTexture } from './util.js';
 import { strongDesign, weakDesign } from './designs.js';
 import { runSelfTest } from './testhook.js';
+import { explainFailure, modeName, testResults } from './explain.js';
+import { Recorder, Player, openness } from './replay.js';
+import { AutoQuality } from './quality.js';
 
 const params = new URLSearchParams(location.search);
 const TEST = params.has('test');
@@ -25,7 +28,8 @@ const MIRRORS = params.get('mirrors') !== '0';
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem('ccvr.' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem('ccvr.' + k, JSON.stringify(v)); } catch (e) { /* private mode */ } },
+  // (the self-test page builds its own bridges and must not overwrite the player's)
+  set(k, v) { if (TEST) return; try { localStorage.setItem('ccvr.' + k, JSON.stringify(v)); } catch (e) { /* private mode */ } },
 };
 
 // ---------- renderer, scene, camera ----------
@@ -76,7 +80,9 @@ const game = {
   success: false, panelShown: false, failCam: new THREE.Vector3(), wreckX: 0, strut: [], frame: 0,
   scrapeT: 0, creakT: 0, smokeT: 0, dustT: 0, lastCost: 0, churnT: 0, failLookX: 0, failLookY: 0, xrLocal: false,
   brace: null, braceT: 99, braceStage: 0, braceRun: false,
+  shown: null, replay: null, rate: 1, drives: 0,      // shown: stand-in simulation while a replay plays
 };
+const rec = new Recorder();
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
 const _q1 = new THREE.Quaternion(), _e1 = new THREE.Euler(), _c1 = new THREE.Color(), _m4 = new THREE.Matrix4();
 const Y = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0);
@@ -109,13 +115,15 @@ const player = {
 };
 
 const cam = {
-  blendT: 1, blendDur: 1, fromPos: new THREE.Vector3(), fromQuat: new THREE.Quaternion(),
+  blendT: 1, blendDur: 1, blendLift: 0, blendIn: false, blendRef: new THREE.Vector3(), fromPos: new THREE.Vector3(), fromQuat: new THREE.Quaternion(),
   pos: new THREE.Vector3(), quat: new THREE.Quaternion(), seat: new THREE.Vector3(), seatInit: false,
   chase: new THREE.Vector3(), chaseLook: new THREE.Vector3(), chaseInit: false, lookYaw: 0, lookPitch: 0,
 };
-function startBlend(dur) {
+// lift: rise over the cab on the way (it has no roof), so the camera never passes through the truck
+function startBlend(dur, lift = 0, entering = false) {
   camera.getWorldPosition(cam.fromPos); camera.getWorldQuaternion(cam.fromQuat);
-  cam.blendT = 0; cam.blendDur = dur;
+  cam.blendT = 0; cam.blendDur = dur; cam.blendLift = lift; cam.blendIn = entering;
+  if (game.truck) cam.blendRef.copy(game.truck.group.position);
 }
 const presenting = () => renderer.xr.isPresenting;
 const truckYaw = () => -Math.PI / 2 - game.psi;
@@ -132,6 +140,7 @@ function placeXR() {
     placeToolbar();
   }
   else if (game.view === 'cockpit') { game.truck.group.updateMatrixWorld(true); seatWorld(cam.seat); cam.seatInit = true; player.place(cam.seat, truckYaw(), 'head'); }
+  else if (game.view === 'replay') player.place(game.replayCam, 0, 'head');
   else {
     const dx = game.failLookX - game.failCam.x, dz = 0 - game.failCam.z;
     player.place(game.failCam, Math.atan2(-dx, -dz), 'head');
@@ -144,7 +153,7 @@ function setView(v, blend = 1.2, then) {
     fx.setFade(1, 0.28);
     tweens.after(0.3, () => { game.view = v; placeXR(); fx.setFade(0, 0.45); if (then) then(); });
   } else {
-    startBlend(blend);
+    startBlend(blend, game.view === 'cockpit' && game.camMode === 'cockpit' ? 2.2 : 0);
     game.view = v;
     if (then) then();
   }
@@ -174,7 +183,7 @@ const titlePanel = ui.add(new Panel({
 }));
 const startBtn = titlePanel.addButton(new Button({ w: 0.62, h: 0.19, label: 'Start', bg: CSS.terracotta, fg: CSS.cream, size: 0.07, icon: ICONS.play, onClick: () => startBuild(game.levelIndex) }), 0, 0.03);
 const levelBtns = LEVELS.map((L, i) => titlePanel.addButton(new Button({
-  w: 0.16, h: 0.13, label: String(i + 1), size: 0.055, bg: CSS.navy, fg: CSS.cream,
+  w: 0.17, h: 0.145, label: String(i + 1), size: 0.055, stars: 0, bg: CSS.navy, fg: CSS.cream,
   onClick: () => { setLevel(i); refreshTitle(); },
 }), -0.2 + i * 0.19, -0.2));
 // options: two rows of two, text large enough to read in a headset
@@ -183,14 +192,21 @@ const optVig = titlePanel.addButton(new Button({ w: 0.7, h: 0.088, size: 0.04, b
 const optTilt = titlePanel.addButton(new Button({ w: 0.7, h: 0.088, size: 0.04, bg: CSS.navy, fg: CSS.cream, onClick: () => { settings.tilt = !settings.tilt; input.tiltSteer = settings.tilt; store.set('tilt', settings.tilt); refreshTitle(); } }), -0.365, -0.424);
 const optGfx = titlePanel.addButton(new Button({ w: 0.7, h: 0.088, size: 0.04, bg: CSS.navy, fg: CSS.cream, onClick: () => toggleGraphics() }), 0.365, -0.424);
 scene.add(titlePanel);
+// Best result per level: { stars, cost } (cost of the cheapest bridge that crossed whole, or null)
+function best(i) {
+  const b = store.get('best.' + i, null);
+  const ok = b && Number.isFinite(b.stars);
+  return { stars: ok ? clamp(Math.round(b.stars), 0, 3) : 0, cost: ok && Number.isFinite(b.cost) ? b.cost : null };
+}
 function refreshTitle() {
-  levelBtns.forEach((b, i) => b.set({ active: i === game.levelIndex, bg: i === game.levelIndex ? CSS.cream : CSS.navy, fg: i === game.levelIndex ? CSS.navyDark : CSS.cream }));
+  levelBtns.forEach((b, i) => b.set({ stars: best(i).stars, active: i === game.levelIndex, bg: i === game.levelIndex ? CSS.cream : CSS.navy, fg: i === game.levelIndex ? CSS.navyDark : CSS.cream }));
   optMusic.set({ label: 'Music: ' + onOff(settings.music) });
   optVig.set({ label: 'Vignette: ' + onOff(settings.vignette) });
   optTilt.set({ label: 'Tilt steer: ' + onOff(settings.tilt) });
-  optGfx.set({ label: 'Graphics: ' + (settings.rich ? 'Rich' : 'Classic') });
+  const gfx = settings.rich ? (quality.tier >= 2 ? 'Rich (light)' : 'Rich') : 'Classic';
+  optGfx.set({ label: 'Graphics: ' + gfx });
   hud.music.textContent = 'Music: ' + onOff(settings.music);
-  hud.gfx.textContent = 'Graphics: ' + (settings.rich ? 'Rich' : 'Classic');
+  hud.gfx.textContent = 'Graphics: ' + gfx;
 }
 // Graphics: Classic is the flat low-poly look. Rich adds moving water with reflections and foam,
 // surface grain, cloud shadows, haze, swaying trees and grass, and softer highlights.
@@ -199,14 +215,29 @@ const gfxKey = () => (presenting() ? 'gfx.vr' : 'gfx.desk');
 function applyGraphics() {
   const forced = params.get('gfx');
   const on = forced ? forced === 'rich' : !!store.get(gfxKey(), presenting());
-  settings.rich = on;
-  world.setRich(on);
+  settings.rich = on && quality.tier < 4;
+  world.setRich(settings.rich);
   // (the neutral curve keeps the palette's colours and only rolls off the brightest highlights)
-  renderer.toneMapping = on ? THREE.NeutralToneMapping : THREE.NoToneMapping;
+  renderer.toneMapping = settings.rich ? THREE.NeutralToneMapping : THREE.NoToneMapping;
   renderer.toneMappingExposure = 1.0;
   refreshTitle();
 }
-function toggleGraphics() { store.set(gfxKey(), !settings.rich); applyGraphics(); }
+function toggleGraphics() {
+  const want = !settings.rich;
+  if (want && quality.tier) { quality.tier = 0; quality.on = false; world.setLite(false); }   // the player asked for it: no more automatic steps
+  store.set(gfxKey(), want); applyGraphics();
+}
+// Automatic quality on a headset (see quality.js). Returns the new frame-rate target, if it changed.
+const quality = new AutoQuality(tier => {
+  if (tier === 1) {
+    const s = renderer.xr.getSession(), rates = s && s.supportedFrameRates ? Array.from(s.supportedFrameRates) : [];
+    if (s && s.updateTargetFrameRate && rates.includes(72)) s.updateTargetFrameRate(72).catch(() => {});
+    return 72;
+  }
+  if (tier === 2) world.setLite(true);
+  if (tier === 4) applyGraphics();
+  refreshTitle();
+});
 
 function toggleMusic() {
   settings.music = !settings.music; store.set('music', settings.music);
@@ -224,6 +255,8 @@ const toolbar = ui.add(new Panel({
     const x = ppm * 0.06, w = W - ppm * 0.12, y = H * 0.325, h = ppm * 0.014;
     ctx.fillStyle = 'rgba(255,255,255,0.14)'; roundRect(ctx, x, y, w, h, h / 2); ctx.fill();
     ctx.fillStyle = d.low ? CSS.red : CSS.sage; roundRect(ctx, x, y, Math.max(h, w * d.frac), h, h / 2); ctx.fill();
+    // star marks: stay left of a mark to earn that many stars
+    d.marks.forEach((q, i) => { const n = i + 2; for (let k = 0; k < n; k++) star(ctx, x + w * q.at - (n - 1 - k) * ppm * 0.026 - ppm * 0.016, y + h / 2, ppm * 0.0135, q.on); });
   },
 }));
 const by = -0.065;
@@ -248,6 +281,14 @@ const tbKey = () => (presenting() ? 'toolbar.vr' : 'toolbar.desk');
 const grabBtn = toolbar.addButton(new Button({ w: 0.62, h: 0.064, label: '', bg: 'rgba(244,241,222,0.95)', fg: CSS.navy, size: 0.05, icon: ICONS.grip, drag: true }), 0, TB_HANDLE);
 const homeBtn = toolbar.addButton(new Button({ w: 0.1, h: 0.064, label: '', bg: CSS.navy, fg: CSS.cream, size: 0.05, icon: ICONS.home, onClick: () => { store.set(tbKey(), null); placeToolbar(); } }), 0.4, TB_HANDLE);
 homeBtn.mesh.visible = false;
+// Stress map: tint the drawing with the last test (shown once there is one)
+const stressBtn = toolbar.addButton(new Button({ w: 0.5, h: 0.064, label: 'Stress map: On', bg: CSS.navy, fg: CSS.cream, size: 0.034, onClick: () => toggleStressMap() }), -0.62, TB_HANDLE);
+stressBtn.mesh.visible = false;
+function toggleStressMap() { builder.showStress = !builder.showStress; refreshStressBtn(); }
+function refreshStressBtn() {
+  stressBtn.mesh.visible = !!builder.results;
+  stressBtn.set({ label: 'Stress map: ' + onOff(builder.showStress) });
+}
 grabBtn.onDrag = (p, g) => {
   const c = input.xr.find(c => c.ptr === p);
   if (c && Math.abs(c.stickY) > 0.25) g.dist = clamp(g.dist * (1 + c.stickY * 0.03), 0.35, 8);
@@ -265,7 +306,7 @@ grabBtn.onDragEnd = () => {
 // Default place: in front of the platform, below eye level. A saved place (per display type) wins.
 function placeToolbar() {
   tbHandleY = presenting() ? -TB_HANDLE : TB_HANDLE;
-  grabBtn.mesh.position.y = homeBtn.mesh.position.y = tbHandleY;
+  grabBtn.mesh.position.y = homeBtn.mesh.position.y = stressBtn.mesh.position.y = tbHandleY;
   const p = world.platform, c = store.get(tbKey(), null);
   const ok = c && Array.isArray(c.p) && Array.isArray(c.q) && c.p.concat(c.q).every(Number.isFinite) && Math.hypot(c.p[0], c.p[2]) < 12 && Math.abs(c.p[1]) < 8;
   if (ok) { toolbar.position.set(p.x + c.p[0], c.p[1], p.z + c.p[2]); toolbar.quaternion.fromArray(c.q).normalize(); }
@@ -291,6 +332,7 @@ function refreshToolbar() {
     left: `Level ${game.levelIndex + 1}  ·  ${L.name}  ·  ${L.truck.name} ${(L.truck.mass / 1000).toFixed(1)} t`,
     right: `Spent ${money(builder.cost)} of ${money(L.budget)}`,
     frac: clamp(builder.cost / L.budget, 0, 1), low: left < L.budget * 0.08,
+    marks: L.stars.map(c => ({ at: c / L.budget, on: builder.cost <= c })),
   });
   musicBtn.set({ sub: onOff(settings.music) });
 }
@@ -302,19 +344,31 @@ builder.onChange = () => {
 // Result panel
 let resultData = null;
 const resultPanel = ui.add(new Panel({
-  w: 1.3, h: 0.86,
+  w: 1.5, h: 1.04,
   drawFn(ctx, W, H, ppm, d) {
     if (!d) return;
-    text(ctx, d.title, W / 2, H * 0.14, ppm * 0.12, d.success ? CSS.sage : CSS.terracotta, 800);
-    text(ctx, d.line, W / 2, H * 0.285, ppm * 0.044, CSS.sand, 500);
+    text(ctx, d.title, W / 2, H * 0.105, ppm * 0.115, d.success ? CSS.sage : CSS.terracotta, 800);
+    if (d.success) {
+      for (let i = 0; i < 3; i++) star(ctx, W / 2 + (i - 1) * ppm * 0.2, H * 0.285, ppm * (i < d.lit ? 0.078 : 0.066), i < d.lit);
+      text(ctx, d.line, W / 2, H * 0.42, ppm * 0.042, CSS.sand, 600);
+    } else {
+      text(ctx, d.line, W / 2, H * 0.215, ppm * 0.04, CSS.sand, 500);
+      // why it failed, and what to try
+      const x = W * 0.06, y = H * 0.28, w = W * 0.88, h = H * 0.3;
+      ctx.fillStyle = 'rgba(255,255,255,0.07)'; roundRect(ctx, x, y, w, h, ppm * 0.025); ctx.fill();
+      ctx.fillStyle = CSS.terracotta; roundRect(ctx, x, y, ppm * 0.012, h, ppm * 0.005); ctx.fill();
+      const tx = x + ppm * 0.045, tw = w - ppm * 0.07;
+      const y2 = wrapText(ctx, d.what, tx, y + ppm * 0.055, tw, ppm * 0.056, ppm * 0.047, CSS.cream, 700);
+      wrapText(ctx, d.fix, tx, y2 + ppm * 0.075, tw, ppm * 0.052, ppm * 0.042, CSS.sage, 600);
+    }
     d.rows.forEach(([k, v, col], i) => {
-      const y = H * (0.42 + i * 0.095);
-      text(ctx, k, W * 0.14, y, ppm * 0.044, CSS.muted, 600, 'left');
-      text(ctx, v, W * 0.86, y, ppm * 0.05, col || CSS.cream, 800, 'right');
+      const y = H * ((d.success ? 0.52 : 0.66) + i * 0.078);
+      text(ctx, k, W * 0.14, y, ppm * 0.042, CSS.muted, 600, 'left');
+      text(ctx, v, W * 0.86, y, ppm * 0.047, col || CSS.cream, 800, 'right');
     });
   },
 }));
-const resBtns = [0, 1, 2].map(i => resultPanel.addButton(new Button({ w: 0.36, h: 0.14, size: 0.042 }), -0.4 + i * 0.4, -0.31));
+const resBtns = [0, 1, 2, 3].map(i => resultPanel.addButton(new Button({ w: 0.335, h: 0.13, size: 0.042 }), -0.525 + i * 0.35, -0.415));
 resultPanel.traverse(o => { if (o.material) { o.material.depthTest = false; o.renderOrder += 30; } });
 resultPanel.visible = false;
 scene.add(resultPanel);
@@ -324,23 +378,39 @@ function showResult(success) {
   const cost = builder.cost;
   const last = game.levelIndex === LEVELS.length - 1;
   const pick = a => a[Math.floor(Math.random() * a.length)];
-  resultData = {
-    success,
-    title: success ? 'DELIVERED' : 'FAILED',
-    line: success ? pick(WIN_LINES) : pick(FAIL_LINES),
-    rows: [
-      ['Bridge cost', money(cost)],
-      [success ? 'Under budget by' : 'Money in the river', success ? money(L.budget - cost) : money(cost), success ? CSS.sage : CSS.terracotta],
-      // (a bridge that held never reached 100%: that is the breaking point)
-      ['Max stress', Math.min(success ? 99 : 100, Math.round(sim.maxRatio * 100)) + '%', sim.maxRatio > 0.85 ? CSS.terracotta : CSS.cream],
-      [success ? 'Members used' : 'Members broken', success ? String(builder.members.length) : String(sim.brokenCount)],
-    ],
-  };
+  const stress = Math.min(success ? 99 : 100, Math.round(sim.maxRatio * 100)) + '%';     // (100% is the breaking point)
+  const canReplay = rec.ready;
+  let defs;
+  if (success) {
+    const n = starsFor(L, cost, sim.brokenCount), old = best(game.levelIndex);
+    const whole = sim.brokenCount === 0, record = whole && (old.cost === null || cost < old.cost);
+    store.set('best.' + game.levelIndex, { stars: Math.max(n, old.stars), cost: record ? cost : old.cost });
+    const line = !whole ? `Crossed with ${sim.brokenCount} broken. Keep it whole for more stars.`
+      : n === 3 ? pick(WIN_LINES)
+      : `Spend ${money(L.stars[n - 1])} or less for ${n === 2 ? 'three' : 'two'} stars.`;
+    resultData = {
+      success, stars: n, lit: 0, title: 'DELIVERED', line,
+      rows: [
+        ['Bridge cost', money(cost)],
+        ['Your best', record ? 'New best!' : old.cost === null ? '-' : money(old.cost), record ? CSS.sand : CSS.cream],
+        ['Under budget by', money(L.budget - cost), CSS.sage],
+        ['Max stress', stress, sim.maxRatio > 0.85 ? CSS.terracotta : CSS.cream],
+      ],
+    };
+    // the stars land one after the other
+    for (let i = 0; i < n; i++) tweens.after(0.45 + i * 0.35, () => { if (resultData && resultData.success) { resultData.lit = i + 1; resultPanel.redraw(resultData); audio.star(i); input.pulseAll(0.4, 40); } });
+    defs = [[last ? 'Play again' : 'Next level', CSS.terracotta, CSS.cream, () => nextLevel()], ['Rebuild', CSS.cream, CSS.navyDark, () => rebuild()]];
+  } else {
+    const why = explainFailure(sim);
+    resultData = {
+      success, title: 'FAILED', line: pick(FAIL_LINES), what: why.what, fix: why.fix,
+      rows: [['Money in the river', money(cost), CSS.terracotta], ['Members broken', String(sim.brokenCount)]],
+    };
+    defs = [['Rebuild', CSS.terracotta, CSS.cream, () => rebuild()], ['Retry', CSS.cream, CSS.navyDark, () => retry()]];
+  }
+  defs.push(['Replay', CSS.sage, CSS.navyDark, () => startReplay()], ['Menu', CSS.navy, CSS.cream, () => gotoTitle()]);
   resultPanel.redraw(resultData);
-  const defs = success
-    ? [[last ? 'Play again' : 'Next level', CSS.terracotta, CSS.cream, () => nextLevel()], ['Rebuild', CSS.cream, CSS.navyDark, () => rebuild()], ['Menu', CSS.navy, CSS.cream, () => gotoTitle()]]
-    : [['Rebuild', CSS.terracotta, CSS.cream, () => rebuild()], ['Retry', CSS.cream, CSS.navyDark, () => retry()], ['Menu', CSS.navy, CSS.cream, () => gotoTitle()]];
-  defs.forEach(([label, bg, fg, fn], i) => { resBtns[i].set({ label, bg, fg }); resBtns[i].onClick = fn; });
+  defs.forEach(([label, bg, fg, fn], i) => { resBtns[i].set({ label, bg, fg, disabled: label === 'Replay' && !canReplay }); resBtns[i].onClick = fn; });
   placeResultPanel(true);
   resultPanel.show();
   game.panelShown = true;
@@ -351,13 +421,13 @@ function placeResultPanel(first) {
   if (presenting()) {
     if (!first) return;                     // world-fixed in VR
     camera.getWorldDirection(_v2);
-    const yaw = Math.atan2(-_v2.x, -_v2.z) - side * 0.5;
+    const yaw = Math.atan2(-_v2.x, -_v2.z) - side * 0.36;        // beside the wreck, but well inside the view
     resultPanel.position.set(_v1.x - Math.sin(yaw) * 2.3, _v1.y + 0.05 + side * 0.25, _v1.z - Math.cos(yaw) * 2.3);
     resultPanel.rotation.set(0, yaw, 0);
   } else {
     camera.getWorldQuaternion(_q1);
     const aspect = camera.aspect;
-    _v2.set(side * Math.min(1.05, 0.62 * aspect), 0.05, -2.35).applyQuaternion(_q1);
+    _v2.set(side * Math.min(1.08, Math.max(0, 0.67 * aspect - 0.12)), 0.05 + side * 0.24, -1.9).applyQuaternion(_q1);
     resultPanel.position.copy(_v1).add(_v2);
     resultPanel.quaternion.copy(_q1);
   }
@@ -371,6 +441,7 @@ function setLevel(i) {
   world.setLevel(game.level, i);
   builder.title = `LEVEL ${i + 1}  ·  ${game.level.name.toUpperCase()}`;
   builder.setLevel(game.level, store.get('design.' + i, null));
+  refreshStressBtn();
   if (game.truck) { scene.remove(game.truck.group); game.truck.dispose(); }
   game.truck = new Truck(game.level.truck, mirrorRT ? mirrorRT.texture : null);
   scene.add(game.truck.group);
@@ -399,9 +470,19 @@ function setLevel(i) {
   placeXR();
 }
 
+// Keep what the last test showed, for the stress map on the drawing.
+function keepResults() {
+  const sim = game.sim;
+  if (!sim || (!sim.first && sim.truck.wheels[1].x < 1)) return;       // the truck never got onto the bridge
+  builder.setResults(testResults(sim));
+  refreshStressBtn();
+}
+
 function clearRun() {
+  keepResults();
   tweens.clear();
-  stageBoard.mesh.visible = false; game.braceT = 99; game.braceRun = false;
+  endReplay(true);
+  stageBoard.mesh.visible = false; game.braceT = 99; game.braceRun = false; game.boardUntilMoving = false;
   game.sim = null; game.psi = 0; game.z = 0; game.steer = 0; game.throttle = 0;
   game.panelShown = false; resultPanel.hide(); fx.snapFade(fx.fadeNow); fx.setFade(0, 0.4);
   audio.setEngine(0, 0, false);
@@ -435,6 +516,8 @@ function startBuild(i) {
   tweens.add(0.5, k => { game.extrude = Math.min(game.extrude, 1 - k); });
   setView('platform', 1.3);
   setHint('build');
+  builder.hintT = 0;                       // (a message from the previous level must not linger)
+  if (builder.results && builder.showStress) builder.say(builder.results.first ? 'Colours show the last test. The marked member broke first.' : 'Colours show the last test: green is easy, red is close to breaking.', false, 7);
 }
 
 // ---------- 2D -> 3D caption ----------
@@ -443,7 +526,7 @@ const stageBoard = new TextPlane(14, 2.5, (ctx, W, H, d) => {
   ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
   ctx.fillStyle = 'rgba(43,45,66,0.9)'; roundRect(ctx, 0, 0, W, H, H * 0.16); ctx.fill();
   ctx.fillStyle = CSS.sand; ctx.font = `800 ${H * 0.2}px ${FONT}`;
-  ctx.fillText(`FROM 2D TO 3D   ${d.step} / ${d.of}`, W / 2, H * 0.22);
+  ctx.fillText(d.head, W / 2, H * 0.22);
   ctx.fillStyle = CSS.cream; ctx.font = `800 ${H * 0.25}px ${FONT}`;
   ctx.fillText(d.title, W / 2, H * 0.52);
   ctx.fillStyle = CSS.muted; ctx.font = `600 ${H * 0.15}px ${FONT}`;
@@ -473,7 +556,7 @@ function stageCaption(stage) {
     stageBoard.mesh.position.set(1.2, GRID + 1.2, 0);
     stageBoard.mesh.rotation.set(0, -Math.PI / 2, 0);
   }
-  stageBoard.set(stage + title + sub + of, { step: stage + 1, of, title, sub });
+  stageBoard.set(stage + title + sub + of, { head: `FROM 2D TO 3D   ${stage + 1} / ${of}`, title, sub });
   if (game.truck) {
     const short = [['Two trusses', 'with the road between them'], ['Floor beams', 'and bracing under the deck'], ['Top struts', 'and top lateral bracing'], ['Knee braces', 'portal and sway bracing']][stage];
     game.truck.setDisplay({ title: `FROM 2D TO 3D  ·  ${stage + 1} / ${of}`, line1: short[0], line2: short[1], hint: stage ? 'Press the gas to skip' : '' });
@@ -489,7 +572,21 @@ function startDriving() {
   if (game.state !== 'launch' || !game.sim) return;
   game.braceRun = false; game.braceT = 99;
   game.state = 'drive'; game.stateT = 0; setHint('drive');
-  tweens.after(1.6, () => { stageBoard.mesh.visible = false; });
+  if (game.drives++ < 3 && !game.sim.brokenCount) controlsBoard(); else tweens.after(1.6, () => { stageBoard.mesh.visible = false; });
+}
+
+// How to drive, on the board over the bridge entrance. It goes away once the truck is moving.
+function controlsBoard() {
+  const two = input.xr.filter(c => c.src).length > 1;
+  const [title, sub] = !presenting() ? ['W: gas    S: brake    A / D: steer', 'Drag to look around.  C: outside camera.  R: back to the drawing.']
+    : two ? ['Right trigger: gas    Left trigger: brake', `${settings.tilt ? 'Tilt both hands like a steering wheel' : 'Steer with a thumbstick'}.  Hold B or Y: back to the drawing.`]
+    : ['Trigger: gas    Grip: brake', `${settings.tilt ? 'Tilt your hand' : 'Use the thumbstick'} to steer.  Hold B or Y: back to the drawing.`];
+  stageBoard.mesh.scale.setScalar(0.5);
+  stageBoard.mesh.position.set(1.2, GRID + 1.2, 0);
+  stageBoard.mesh.rotation.set(0, -Math.PI / 2, 0);
+  stageBoard.set('drive' + title + sub, { head: 'YOUR TURN TO DRIVE', title, sub });
+  stageBoard.mesh.visible = true;
+  game.boardUntilMoving = true;
 }
 
 function tryIt() {
@@ -524,6 +621,7 @@ function newSim() {
   for (const m of sim.members) if (m.type === 'road') { hasRoad.add(m.a); hasRoad.add(m.b); }
   game.brace = braceModel(sim.nodes, sim.members);
   game.braceT = 99; game.braceRun = false;
+  rec.reset(sim);
   game.usedNode = sim.nodes.map(() => false);
   for (const m of sim.members) { game.usedNode[m.a] = true; game.usedNode[m.b] = true; }
   game.psi = 0; game.z = 0; game.steer = 0; game.throttle = 0;
@@ -537,6 +635,104 @@ function rebuild() {
   if (game.state === 'build') return;
   startBuild(game.levelIndex);
 }
+// ---------- replay ----------
+// The run again from outside: slow motion around the moment the first member breaks, or the whole
+// crossing if it held. A marker shows which member went first.
+const tagRing = new THREE.Mesh(new THREE.RingGeometry(0.82, 1, 36), new THREE.MeshBasicMaterial({ color: PAL.red, transparent: true, depthTest: false, depthWrite: false, fog: false, toneMapped: false, side: THREE.DoubleSide }));
+tagRing.renderOrder = 20; tagRing.visible = false; scene.add(tagRing);
+const tagBoard = new TextPlane(5.4, 0.8, (ctx, W, H, d) => {
+  ctx.fillStyle = d.red ? 'rgba(229,72,77,0.95)' : 'rgba(43,45,66,0.9)'; roundRect(ctx, 0, 0, W, H, H * 0.3); ctx.fill();
+  ctx.fillStyle = CSS.cream; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  let s = H * 0.5; ctx.font = `800 ${s}px ${FONT}`;
+  const w = ctx.measureText(d.text).width; if (w > W * 0.92) ctx.font = `800 ${s * W * 0.92 / w}px ${FONT}`;
+  ctx.fillText(d.text, W / 2, H / 2 + 2);
+}, 130);
+tagBoard.mesh.material.depthTest = false; tagBoard.mesh.renderOrder = 21; tagBoard.mesh.visible = false; scene.add(tagBoard.mesh);
+const skipBoard = new TextPlane(5.4, 0.7, (ctx, W, H, d) => {
+  ctx.fillStyle = 'rgba(43,45,66,0.85)'; roundRect(ctx, 0, 0, W, H, H * 0.3); ctx.fill();
+  ctx.fillStyle = CSS.cream; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `700 ${H * 0.48}px ${FONT}`; ctx.fillText(d, W / 2, H / 2 + 2);
+}, 110);
+skipBoard.mesh.renderOrder = 21; skipBoard.mesh.visible = false; scene.add(skipBoard.mesh);
+
+function startReplay() {
+  if (!rec.ready || rec.sim !== game.sim || game.state === 'replay') return;
+  const sim = game.sim, f = sim.first, gap = game.level.gap;
+  let from, to, rate;
+  const F = rec.frames;
+  if (!game.success) {
+    const hit = rec.events.find(e => e.ev.type === 'splash' || e.ev.type === 'wreck');
+    const tb = f ? f.t : hit ? hit.t : F[F.length - 1].t;
+    from = tb - 1.6; to = Math.max(tb + 2.5, Math.min(tb + 7, (hit ? hit.t : tb) + 1.3));
+    rate = t => (t > tb - 0.45 && t < tb + 1.0 ? 0.22 : 0.65);
+  } else {
+    const on = F.find(q => q.w[2] > -3), off = F.find(q => q.w[0] > gap + 1);
+    from = on ? on.t : F[0].t; to = off ? off.t : F[F.length - 1].t;
+    const r = clamp((to - from) / 11, 1, 6);
+    rate = () => r;
+  }
+  const p = new Player(rec, from, to);
+  game.replay = { p, rate, back: game.state, backView: game.view, T: 0, hold: 0, dur: 0, x: 0, y: 0, f: game.success ? null : f, started: false };
+  game.shown = p.sim; game.rate = rate(from);
+  const w = p.sim.w;
+  game.replay.x = f && !game.success ? (f.x + w[2]) / 2 : (w[0] + w[2]) / 2; game.replay.y = 0;
+  game.state = 'replay'; game.stateT = 0; game.panelShown = false; resultPanel.hide();
+  hud.cam.style.display = 'none';
+  hud.hint.textContent = game.success ? 'Replay\nClick or Enter: skip' : 'Replay in slow motion\nClick or Enter: skip';
+  if (game.replay.f) tagBoard.set('f' + f.k + f.t, { text: 'Broke first: ' + modeName(f), red: true });
+  // VR: one fixed spot over the river (no moving camera), far enough back to see it all
+  const vx = clamp(game.success ? gap / 2 : game.replay.x, 5, gap - 5), vz = game.success ? clamp(gap * 0.42, 13, 23) : 13.5;
+  game.replayCam = new THREE.Vector3(vx, 1.6, vz);
+  if (presenting()) {
+    skipBoard.set('s', 'Replay  ·  trigger: skip');
+    skipBoard.mesh.position.set(vx, 1.6 + vz * 0.36, 0); skipBoard.mesh.scale.setScalar(vz / 14); skipBoard.mesh.visible = true;
+  }
+  audio.whoosh();
+  setView('replay', 0.9, () => { if (game.replay) game.replay.started = true; });
+}
+
+function updateReplay(dt) {
+  const R = game.replay, p = R.p, s = p.sim;
+  R.T += dt;
+  const skip = game.stateT > 0.5 && (input.pressed('Enter') || input.pressed('Escape') || input.pressed('Space') || input.pointers.some(q => q.active && q.justPressed && !q.uiPanel));
+  if (R.started && R.T > (presenting() ? 0.4 : 0.5) && !p.done) {
+    game.rate = damp(game.rate, R.rate(p.t), 9, dt);
+    p.advance(dt * game.rate, (ev, z) => {
+      if (bridgeEvent(ev, true)) return;
+      if (ev.type === 'splash' || ev.type === 'splash2') { particles.splash(ev.x, z, 0.9); particles.wall(ev.x, z, 0.6); ripples.burst(ev.x, z, 0.9); audio.splash(); }
+    });
+  }
+  if (p.done) { game.rate = 1; R.hold += dt; }
+  // what the camera looks at: the truck, pulled toward the member that breaks first
+  const tx = (s.w[0] + s.w[2]) / 2, ty = (s.w[1] + s.w[3]) / 2 - 0.5;
+  const near = R.f ? clamp(1 - (p.t - R.f.t) / 1.6, 0, 1) * 0.6 : 0;
+  R.x = damp(R.x, R.f ? tx + (R.f.x - tx) * near : tx, 3.5, dt); R.y = damp(R.y, R.f ? ty + (R.f.y - ty) * near : ty, 3.5, dt);
+  // marker on the first member to break
+  const show = R.f && p.t > R.f.t - 0.9 && p.t < R.f.t + 1.6;
+  tagRing.visible = tagBoard.mesh.visible = !!show;
+  if (show) {
+    const m = s.members[R.f.k], a = s.nodes[m.a], b = s.nodes[m.b];
+    let x = (a.x + b.x) / 2, y = (a.y + b.y) / 2;
+    if (R.f.joint) { const j = s.nodes.find(n => n.gi === R.f.joint[0] && n.gj === R.f.joint[1]); if (j) { x = j.x; y = j.y; } }
+    tagRing.position.set(x, y, DECK_W / 2 + 0.3);
+    tagRing.scale.setScalar(0.95 + 0.12 * Math.sin(game.time * 9));
+    tagBoard.mesh.position.set(x, y + 1.9, DECK_W / 2 + 0.6);
+  }
+  if (skip || R.hold > 0.9) endReplay(false);
+}
+
+// quiet = true: only clean up (another part of the flow takes over)
+function endReplay(quiet) {
+  const R = game.replay;
+  tagRing.visible = false; tagBoard.mesh.visible = false; skipBoard.mesh.visible = false;
+  game.shown = null; game.replay = null; game.rate = 1;
+  if (!R || quiet) return;
+  game.state = R.back; game.stateT = 0;
+  setHint('');
+  poseTruck();
+  setView(R.backView, 0.9, () => { placeResultPanel(true); resultPanel.show(); game.panelShown = true; });
+}
+
 function retry() {
   clearRun();
   newSim();
@@ -552,7 +748,7 @@ function nextLevel() {
 function setHint(key) {
   const H = {
     title: 'Click Start to play\nM: music  ·  G: graphics\nOn a headset: Enter VR',
-    build: 'Drag joint to joint: build\nRight-click: delete\n1 Road · 2 Steel · X Delete\nZ Undo · Enter: Try it',
+    build: 'Drag joint to joint: build\nRight-click: delete\n1 Road · 2 Steel · X Delete\nZ Undo · Enter: Try it' + (builder.results ? '\nT: stress map on / off' : ''),
     drive: 'W gas · S brake / reverse\nA D steer · drag: look around\nC camera · P autopilot\nR rebuild · H horn',
   };
   hud.hint.textContent = H[key] || '';
@@ -565,12 +761,14 @@ function poseTruck() {
   if (!t) return;
   const sim = game.sim;
   let rx, ry, fx_, fy;
-  if (sim) { const w = sim.truck.wheels; rx = w[0].x; ry = w[0].y; fx_ = w[1].x; fy = w[1].y; }
+  if (game.shown) { rx = game.shown.w[0]; ry = game.shown.w[1]; fx_ = game.shown.w[2]; fy = game.shown.w[3]; }
+  else if (sim) { const w = sim.truck.wheels; rx = w[0].x; ry = w[0].y; fx_ = w[1].x; fy = w[1].y; }
   else { fx_ = START_X; rx = START_X - game.level.truck.wb; ry = fy = 0.55; }
   const pitch = Math.atan2(fy - ry, fx_ - rx);
   const mx = (rx + fx_) / 2, my = (ry + fy) / 2;
-  t.group.position.set(mx + Math.sin(pitch) * 0.55, my - Math.cos(pitch) * 0.55, game.z);
-  t.group.rotation.set(pitch, truckYaw(), 0, 'YXZ');
+  const z = game.shown ? game.shown.z : game.z, psi = game.shown ? game.shown.psi : game.psi;
+  t.group.position.set(mx + Math.sin(pitch) * 0.55, my - Math.cos(pitch) * 0.55, z);
+  t.group.rotation.set(pitch, -Math.PI / 2 - psi, 0, 'YXZ');
   t.group.updateMatrixWorld(true);
 }
 
@@ -625,10 +823,13 @@ function updateDrive(dt) {
   }
 
   sim.advance(dt, { drive, brake, scrape });
+  if (!game.panelShown) rec.push(sim, { z: game.z, psi: game.psi, steer });
   poseTruck();
+  if (game.boardUntilMoving && active && (tr.speed > 1.2 || tr.wheels[1].x > 0)) { game.boardUntilMoving = false; tweens.after(0.8, () => { stageBoard.mesh.visible = false; }); }
 
   // events from the simulation
   for (const ev of sim.events) {
+    if (!game.panelShown) rec.event(sim, ev, game.z);
     if (bridgeEvent(ev)) {
       // handled
     } else if (ev.type === 'splash') {
@@ -742,12 +943,17 @@ function updateDrive(dt) {
 }
 
 // Bridge-only events (also used while the bridge settles before the drive starts).
-function bridgeEvent(ev) {
+function bridgeEvent(ev, replay = false) {
   if (ev.type === 'break') {
-    audio.snap(ev.nth < 6 ? 1 : 0.55);
+    audio.snap((ev.nth < 6 ? 1 : 0.55) * (replay ? 0.7 : 1));
     for (const z of [-1, 1]) particles.sparks(ev.x, ev.y, z * DECK_W / 2, 9);
-    particles.dust(ev.x, ev.y, 0, 5, 0xd8d4c8, 3);
-    input.pulseAll(0.9, 90);
+    particles.dust(ev.x, ev.y, 0, 7, 0xd8d4c8, 3, 0.2);          // small chips: big ones look like boulders from the cab
+    if (!replay) input.pulseAll(0.9, 90);
+    return true;
+  }
+  if (ev.type === 'open') {
+    audio.snap(0.8); audio.thud(0.6);
+    particles.dust(ev.x, ev.y, 0, 14, 0x5b5f7d, 5, 0.2);
     return true;
   }
   if (ev.type === 'plop') {
@@ -758,22 +964,26 @@ function bridgeEvent(ev) {
   return false;
 }
 
+const opened = new Set();          // joints whose road has split open: their floor beam is gone
 function drawSim() {
-  const sim = game.sim;
+  const sim = game.shown || game.sim;
   view.begin(game.extrude);
   const nodes = sim.nodes;
+  opened.clear();
   for (const m of sim.members) {
     if (m.broken) continue;
     const a = nodes[m.a], b = nodes[m.b];
     const col = m.debris ? debrisColor : stressColor(m.shown, _c1);
-    view.member(a.x, a.y, b.x, b.y, m.type === 'road', col, 1);
+    const open = m.type === 'road' ? (game.shown ? m.openK : openness(sim, m)) : 0;
+    if (open > 0) opened.add(m.a).add(m.b);
+    view.member(a.x, a.y, b.x, b.y, m.type === 'road', col, 1, 1, open);
   }
   for (let i = 0; i < sim.nOrig; i++) {
     const n = nodes[i];
     if (!game.usedNode[i]) continue;
     const z = game.brace.zone[i];
     const bs = z === 2 ? 2 : 1;
-    view.joint(n.x, n.y, n.fixed ? anchorColor : jointColor, 1, z > 0 && z < 4, z === 1 ? -0.28 : 0, z ? braceGrow(bs, game.braceT, n.x, game.level.gap) : 0, z ? braceFresh(bs, game.braceT, n.x, game.level.gap) : 0);
+    view.joint(n.x, n.y, n.fixed ? anchorColor : jointColor, 1, z > 0 && z < 4 && !opened.has(i), z === 1 ? -0.28 : 0, z ? braceGrow(bs, game.braceT, n.x, game.level.gap) : 0, z ? braceFresh(bs, game.braceT, n.x, game.level.gap) : 0);
   }
   if (game.extrude > 0.999) drawBraces(view, game.brace, nodes, sim.members, game.braceT, game.level.gap);
   view.end();
@@ -790,6 +1000,13 @@ function desktopCamera(dt) {
   } else if (game.view === 'platform') {
     P.set(p.x, 1.6, p.z);
     Q.setFromEuler(_e1.set(-0.15, 0, 0, 'YXZ'));
+  } else if (game.view === 'replay' && game.replay) {
+    // a slow sweep past the bridge at the height of the action
+    const R = game.replay, a = clamp(R.T * (R.f ? 0.07 : 0.05) - 0.42, -0.42, 0.5), D = R.f ? 12.5 : 15.5;
+    const g = game.level.gap, y = Math.max(WATER_Y + 2, R.y + (R.f ? 1.4 : 3.2));
+    P.set(y < 2 ? clamp(R.x + Math.sin(a) * D, 2.5, g - 2.5) : R.x + Math.sin(a) * D, y, Math.cos(a) * D + 1);
+    _v1.set(R.x, R.y + 0.4, 0);
+    Q.setFromRotationMatrix(_m4.lookAt(P, _v1, Y));
   } else if (game.view === 'third') {
     P.set(clamp(game.failCam.x + Math.sin(t * 0.13) * 1.8, 3.5, game.level.gap - 3.5), game.failCam.y + 0.35 * Math.sin(t * 0.2), game.failCam.z);
     _v1.set(game.failLookX, game.failLookY, 0);
@@ -822,7 +1039,11 @@ function desktopCamera(dt) {
   if (cam.blendT < 1) {
     cam.blendT = Math.min(1, cam.blendT + dt / cam.blendDur);
     const k = easeInOut(cam.blendT);
-    camera.position.lerpVectors(cam.fromPos, P, k);
+    // leaving or entering the cab while it moves: the starting point travels along with the truck
+    _v1.copy(cam.fromPos);
+    if (cam.blendLift && game.sim && !game.shown) _v1.add(game.truck.group.position).sub(cam.blendRef);
+    camera.position.lerpVectors(_v1, P, k);
+    camera.position.y += cam.blendLift * Math.sin(Math.PI * Math.min(1, (cam.blendIn ? 1 - k : k) * 1.15));      // (highest near the cab)
     camera.quaternion.slerpQuaternions(cam.fromQuat, Q, k);
   } else { camera.position.copy(P); camera.quaternion.copy(Q); }
 }
@@ -851,7 +1072,8 @@ function xrCamera(dt) {
 function renderMirror(force) {
   if (!mirrorRT || !game.truck) return;
   const inCab = game.view === 'cockpit' && (presenting() || game.camMode === 'cockpit') && (game.state === 'drive' || game.state === 'result' || game.state === 'sunk' || game.state === 'launch');
-  if (!inCab || (!force && (game.frame & 1))) return;
+  if (!inCab || (!force && (game.frame & (quality.tier >= 2 ? 3 : 1)))) return;
+  if (quality.tier >= 3) { if (!force && game.mirrorFrozen) return; game.mirrorFrozen = true; }      // one still picture instead of live mirrors
   const t = game.truck;
   const prevRT = renderer.getRenderTarget(), xrOn = renderer.xr.enabled, fv = fx.fade.visible, vv = fx.vig.visible, lv = fx.flash.visible;
   for (const m of t.mirrors) m.visible = false;
@@ -876,7 +1098,7 @@ function update(dt) {
   ui.update(dt, input.pointers);
   for (const p of input.pointers) if (p.uiPanel) p.hitDist = p.uiDist;
 
-  if (game.truckShadow) game.truckShadow.visible = !(game.sim && (game.sim.truck.airT > 0.2 || game.sim.truck.inWater));
+  if (game.truckShadow) game.truckShadow.visible = game.shown ? Math.min(game.shown.w[1], game.shown.w[3]) > -0.4 : !(game.sim && (game.sim.truck.airT > 0.2 || game.sim.truck.inWater));
 
   // the music steps back while the engine is running
   audio.duckMusic(game.state === 'drive' || game.state === 'launch' ? 0.5 : 1);
@@ -901,6 +1123,7 @@ function update(dt) {
     if (input.pressed('KeyZ') || input.xrDown(5)) builder.undo();
     if (input.xrDown(4)) setTool(builder.tool === 'road' ? 'steel' : 'road');
     if (input.pressed('Enter')) tryIt();
+    if (input.pressed('KeyT') && builder.results) toggleStressMap();
     if (input.pressed('Escape')) gotoTitle();
   } else if (st === 'drive' || st === 'result' || st === 'sunk') {
     if (input.pressed('KeyR') && st !== 'result') rebuild();
@@ -914,7 +1137,8 @@ function update(dt) {
   tweens.update(dt);
 
   if (game.sim) {
-    if (game.state === 'launch') {
+    if (game.state === 'replay') { updateReplay(dt); poseTruck(); }
+    else if (game.state === 'launch') {
       if (game.braceRun) {
         game.braceT += dt;
         const stage = game.braceT < BRACE_T[2] || !game.brace.overhead ? 1 : game.braceT < BRACE_T[3] ? 2 : 3;
@@ -923,17 +1147,18 @@ function update(dt) {
         if ((game.braceT > 0.5 && input.drive().gas > 0.6) || game.sim.brokenCount > 0) { if (game.sim.brokenCount) stageBoard.mesh.visible = false; startDriving(); }
       }
       game.sim.advance(dt, { drive: 0, brake: 1 });
-      for (const ev of game.sim.events) bridgeEvent(ev);      // a bridge can already fail under its own weight
+      rec.push(game.sim, { z: 0, psi: 0, steer: 0 });
+      for (const ev of game.sim.events) { rec.event(game.sim, ev, 0); bridgeEvent(ev); }      // a bridge can already fail under its own weight
       game.sim.events.length = 0; poseTruck();
     }
     else updateDrive(dt);
   }
   if (game.sim) drawSim(); else builder.draw(game.extrude);
 
-  const tr = game.sim ? game.sim.truck : null;
+  const tr = game.sim ? game.sim.truck : null, S = game.shown;
   if (game.truck) {
     game.truck.update(dt, {
-      speed: tr ? tr.speed : 0, odo: tr ? tr.odo : 0, steer: game.steer, throttle: game.throttle,
+      speed: S ? S.speed : tr ? tr.speed : 0, odo: S ? S.odo : tr ? tr.odo : 0, steer: S ? S.steer : game.steer, throttle: S ? 0 : game.throttle,
       running: !(tr && tr.inWater), stress: game.sim ? game.sim.maxRatioNow : 0,
     });
   }
@@ -944,11 +1169,11 @@ function update(dt) {
   // comfort vignette while moving (VR), and ray visibility
   const moving = tr && (game.state === 'drive' || game.state === 'sunk') && game.view === 'cockpit';
   fx.vigTarget = xr && settings.vignette && moving ? clamp(Math.abs(tr.speed) / 7, 0, 1) * 0.8 + (tr.airborne ? 0.15 : 0) : 0;
-  input.raysVisible = !(game.state === 'drive' || game.state === 'launch' || (game.state === 'sunk' && !game.panelShown));
+  input.raysVisible = !(game.state === 'drive' || game.state === 'launch' || game.state === 'replay' || (game.state === 'sunk' && !game.panelShown));
 
   camera.getWorldPosition(_v1);
   world.update(dt, _v1);
-  particles.update(dt); ripples.update(dt); fx.update(dt);
+  particles.update(dt * game.rate, _v1); ripples.update(dt * game.rate); fx.update(dt);     // (rate < 1 in a slow-motion replay)
   input.drawRays();
   input.endFrame();
 }
@@ -956,7 +1181,7 @@ function update(dt) {
 function toggleCam() {
   game.camMode = game.camMode === 'cockpit' ? 'cinematic' : 'cockpit';
   cam.chaseInit = false; cam.seatInit = false;
-  if (!presenting()) startBlend(1.1);
+  if (!presenting()) startBlend(1.1, 2.2, game.camMode === 'cockpit');
   hud.cam.textContent = 'Camera: ' + (game.camMode === 'cockpit' ? 'Cockpit' : 'Cinematic');
 }
 
@@ -968,7 +1193,8 @@ function render(force) {
 // ---------- loop ----------
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 1 / 30);
+  const raw = clock.getDelta(), dt = Math.min(raw, 1 / 30);
+  if (presenting() && !MANUAL) quality.sample(raw * 1000, game.xrPlaced && ['title', 'build', 'launch', 'drive'].includes(game.state));
   if (MANUAL && !presenting() && !api.live) return;
   update(dt);
   render();
@@ -1002,7 +1228,7 @@ async function enterVR() {
     const rates = session.supportedFrameRates;
     if (rates && session.updateTargetFrameRate) {
       const want = [90, 72].find(r => Array.from(rates).includes(r));
-      if (want) session.updateTargetFrameRate(want).catch(() => {});
+      if (want) { session.updateTargetFrameRate(want).catch(() => {}); quality.hz = want; }
     }
   } catch (e) { /* optional */ }
 }
@@ -1010,6 +1236,7 @@ renderer.xr.addEventListener('sessionstart', () => {
   hud.overlay.classList.add('in-vr');
   hud.vr.textContent = 'Exit VR';
   game.xrPlaced = false; game.xrWait = 0;
+  quality.reset(72); world.setLite(false); game.mirrorFrozen = false;
   applyGraphics();
   if (game.state === 'build') builder.baseHint = 'Trigger: drag from a joint to a grid point.  Grip: delete.  B / Y: undo.';
 });
@@ -1019,6 +1246,7 @@ renderer.xr.addEventListener('sessionend', () => {
   camera.fov = 68; camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
   fx.snapFade(0);
+  quality.reset(72, false); world.setLite(false); game.mirrorFrozen = false;
   applyGraphics();
   placeToolbar();
   if (game.state === 'build') builder.baseHint = 'Drag from a joint to a grid point.  Right-click deletes.';
@@ -1042,7 +1270,7 @@ const api = window.__game = {
       members: builder.members.length, truckX: tr ? tr.wheels[1].x : START_X, truckY: tr ? tr.wheels[1].y : 0.55,
       speed: tr ? tr.speed : 0, maxStress: s ? s.maxRatio : 0, stressNow: s ? s.maxRatioNow : 0, broken: s ? s.brokenCount : 0,
       inWater: tr ? tr.inWater : false, finished: tr ? tr.finished : false, success: game.success,
-      panel: game.panelShown, time: game.time, xr: presenting(), truckTop: game.truckTop, rich: settings.rich,
+      panel: game.panelShown, replay: !!game.replay, stars: resultData && resultData.success ? resultData.stars : 0, why: resultData && !resultData.success ? resultData.what : '', time: game.time, xr: presenting(), truckTop: game.truckTop, rich: settings.rich,
       get truckTopNow() { return new THREE.Box3().setFromObject(game.truck.group).max.y; }, drawCalls: renderer.info.render.calls, tris: renderer.info.render.triangles,
     };
   },
@@ -1053,8 +1281,8 @@ const api = window.__game = {
   autopilot(on) { game.autopilot = on; },
   designs: { strong: strongDesign, weak: weakDesign },
   setCam(mode) { if (game.camMode !== mode) toggleCam(); },
-  toggleGraphics,
-  internals: { game, builder, view, settings, store, input, renderer, scene, camera, rig, world, player, cam, ui, titlePanel, toolbar, resultPanel, audio, fx },
+  toggleGraphics, replay: startReplay, best,
+  internals: { quality, rec, stageBoard, tagBoard, tagRing, game, builder, view, settings, store, input, renderer, scene, camera, rig, world, player, cam, ui, titlePanel, toolbar, resultPanel, audio, fx },
 };
 
 // ---------- boot ----------

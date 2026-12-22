@@ -2,11 +2,13 @@
 // Joints snap to the grid; members connect joints; every member costs money.
 import * as THREE from 'three';
 import { braceModel, drawBraces } from './bridge3d.js';
-import { GRID, K, MAX_LEN, DECK_W, MAT, PAL, CSS, GRID_MARGIN_X, GRID_MIN_J, GRID_MAX_J, memberCost } from './config.js';
-import { TextPlane, FONT, money, easeOutBack, clamp, roundRect } from './util.js';
+import { GRID, K, MAX_LEN, DECK_W, MAT, PAL, CSS, GRID_MARGIN_X, GRID_MIN_J, GRID_MAX_J, BUCKLE_L, capacity, memberCost } from './config.js';
+import { TextPlane, FONT, money, easeOutBack, clamp, roundRect, stressColor } from './util.js';
+import { memberKey, modeName } from './explain.js';
 
 const key = (i, j) => i + ',' + j;
 const _c = new THREE.Color();
+const metres = L => (Math.abs(L - Math.round(L)) < 0.05 ? L.toFixed(0) : L.toFixed(1)) + ' m';
 
 export class Builder {
   constructor(scene, view, audio, particles) {
@@ -27,6 +29,8 @@ export class Builder {
     this.hintT = 0;
     this.baseHint = '';
     this.onChange = null;
+    this.results = null;        // last test: { map: member key -> { peak, mode, first }, first }
+    this.showStress = true;
     this.colSteel = new THREE.Color(PAL.steel);
     this.colRoad = new THREE.Color(0x5b5f7d);
     this.colJoint = new THREE.Color(0xffffff);
@@ -70,18 +74,36 @@ export class Builder {
       const m = new THREE.Mesh(new THREE.RingGeometry(0.3 * K, 0.42 * K, 28), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthWrite: false, fog: false, side: THREE.DoubleSide }));
       m.renderOrder = 6; m.visible = false; this.group.add(m); this.hoverRings.push(m);
     }
-    this.ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6, depthWrite: false, fog: false }));
+    this.ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthWrite: false, fog: false }));
     this.ghost.renderOrder = 6; this.ghost.visible = false;
     this.group.add(this.ghost);
 
-    this.label = new TextPlane(3.4 * K, 0.8 * K, (ctx, W, H, d) => {
+    // (one line in the lower half, or two lines when there is something to say about the member)
+    this.label = new TextPlane(5.6 * K, 1.36 * K, (ctx, W, H, d) => {
+      const h = H * (d.sub ? 0.98 : 0.56), y0 = H - h;
       ctx.fillStyle = d.bad ? 'rgba(229,72,77,0.95)' : 'rgba(43,45,66,0.92)';
-      roundRect(ctx, 4, 4, W - 8, H - 8, H * 0.3); ctx.fill();
-      ctx.fillStyle = CSS.cream; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.font = `700 ${H * 0.5}px ${FONT}`; ctx.fillText(d.text, W / 2, H / 2 + 2);
-    }, 150);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const f1 = `700 ${H * 0.31}px ${FONT}`, f2 = `600 ${H * 0.21}px ${FONT}`;
+      ctx.font = f1; let w = ctx.measureText(d.text).width;
+      if (d.sub) { ctx.font = f2; w = Math.max(w, ctx.measureText(d.sub).width); }
+      w = Math.min(W - 8, w + H * 0.5);
+      roundRect(ctx, (W - w) / 2, y0 + 3, w, h - 6, H * 0.17); ctx.fill();
+      ctx.font = f1; ctx.fillStyle = CSS.cream; ctx.fillText(d.text, W / 2, y0 + (d.sub ? H * 0.29 : h / 2 + 2));
+      if (d.sub) { ctx.font = f2; ctx.fillStyle = d.bad ? CSS.cream : CSS.sand; ctx.fillText(d.sub, W / 2, y0 + H * 0.68); }
+    }, 130);
     this.label.mesh.renderOrder = 8; this.label.mesh.visible = false;
     this.group.add(this.label.mesh);
+
+    // marker on the member that broke first in the last test
+    this.firstRing = new THREE.Mesh(ring, new THREE.MeshBasicMaterial({ color: PAL.red, transparent: true, depthWrite: false, fog: false, toneMapped: false, side: THREE.DoubleSide }));
+    this.firstRing.renderOrder = 7; this.firstRing.visible = false; this.group.add(this.firstRing);
+    this.firstTag = new TextPlane(4.2 * K, 0.62 * K, (ctx, W, H, d) => {
+      ctx.font = `800 ${H * 0.52}px ${FONT}`;
+      const w = Math.min(W - 6, ctx.measureText(d).width + H * 0.8);
+      ctx.fillStyle = 'rgba(229,72,77,0.95)'; roundRect(ctx, (W - w) / 2, 3, w, H - 6, H * 0.3); ctx.fill();
+      ctx.fillStyle = CSS.cream; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(d, W / 2, H / 2 + 2);
+    }, 130);
+    this.firstTag.mesh.renderOrder = 8; this.firstTag.mesh.visible = false; this.group.add(this.firstTag.mesh);
 
     this.board = new TextPlane(14, 1.7, (ctx, W, H, d) => {
       ctx.textBaseline = 'middle';
@@ -98,10 +120,14 @@ export class Builder {
     }, 110);
     this.board.mesh.renderOrder = 7;
     this.group.add(this.board.mesh);
+    // marks and labels are drawn over the scenery, so the abutments never cut them in half
+    for (const m of [...this.anchorRings, ...this.hoverRings, this.firstRing, this.firstTag.mesh, this.label.mesh]) m.material.depthTest = false;
   }
 
   setLevel(level, design) {
     this.level = level;
+    this.results = null;
+    this.labelScale = 1.1 + level.gap / 80;       // the platform stands farther back on wide gaps
     this.n = level.gap / GRID;
     this.anchors = new Set(level.anchors.map(([i, j]) => key(i, j)));
     const x0 = -(GRID_MARGIN_X + 0.6) * GRID, x1 = level.gap + (GRID_MARGIN_X + 0.6) * GRID;
@@ -185,7 +211,10 @@ export class Builder {
     this.audio.remove();
   }
   setTool(t) { this.tool = t; this.drag = null; }
-  say(text, warn = true) { this.hint = text; this.hintT = 2.6; this.hintWarn = warn; }
+  say(text, warn = true, seconds = 2.6) { this.hint = text; this.hintT = seconds; this.hintWarn = warn; }
+  setResults(r) { this.results = r; }
+  // result of the last test for a member of the drawing, or null (new or changed members have none)
+  resultOf(m) { return this.results && this.showStress ? this.results.map.get(memberKey(m.i1, m.j1, m.i2, m.j2)) || null : null; }
 
   valid(i, j) {
     if (i < -GRID_MARGIN_X || i > this.n + GRID_MARGIN_X || j < GRID_MIN_J || j > GRID_MAX_J) return false;
@@ -318,6 +347,7 @@ export class Builder {
     if (this.hintT > 0) { this.hintT -= dt; if (this.hintT <= 0) this.hint = ''; }
     for (const r of this.hoverRings) r.visible = false;
     this.delHover = null;
+    let info = null;
     if (!this.enabled) { this.ghost.visible = false; this.label.mesh.visible = false; return; }
 
     let ring = 0;
@@ -348,6 +378,9 @@ export class Builder {
         }
         r.scale.setScalar(s * (p.pressed ? 1.25 : 1));
       }
+
+      // pointing at the middle of a member (and not drawing): what it is and how it did in the last test
+      if (!info && !del && !this.drag) { const q = this.pick(h.x, h.y); if (q && q.member) { info = q.member; if (r) r.visible = false; } }
 
       if (p.justAlt && target) {
         this.erase(target);
@@ -400,19 +433,59 @@ export class Builder {
       this.ghost.scale.set(L, (this.tool === 'road' ? 0.36 : 0.24) * K, 0.24);
       this.ghost.material.color.set(why ? PAL.red : (this.tool === 'road' ? 0x7d82a8 : PAL.cream));
       this.label.mesh.visible = true;
-      const text = why && why !== 'same joint' ? why : `${money(memberCost(this.tool, L))}  ·  ${L.toFixed(1)} m`;
-      this.label.set(text + (why ? '!' : ''), { text, bad: !!why });
-      this.label.mesh.position.set((ax + bx) / 2, (ay + by) / 2 + 1.1 * K, this.zP + 0.4);
-    } else { this.ghost.visible = false; this.label.mesh.visible = false; }
+      const text = why && why !== 'same joint' ? why : `${money(memberCost(this.tool, L))}  ·  ${metres(L)}`;
+      // long members buckle: say so before the money is spent
+      const sub = !why && L > BUCKLE_L + 1e-6 ? this.longNote(this.tool, L) : '';
+      this.showLabel(text, sub, !!why, (ax + bx) / 2, (ay + by) / 2);
+    } else {
+      this.ghost.visible = false;
+      if (info) {
+        const L = Math.hypot(info.i2 - info.i1, info.j2 - info.j1) * GRID, q = this.resultOf(info);
+        const sub = q ? `Last test: ${Math.round(q.peak * 100)}% in ${q.mode}` : L > BUCKLE_L + 1e-6 ? this.longNote(info.type, L) : '';
+        this.showLabel(`${MAT[info.type].name}  ·  ${metres(L)}  ·  ${money(memberCost(info.type, L))}`, sub, false, (info.i1 + info.i2) / 2 * GRID, (info.j1 + info.j2) / 2 * GRID);
+      } else this.label.mesh.visible = false;
+    }
+    this.markFirst();
 
     for (const r of this.anchorRings) if (r.visible) r.scale.setScalar(1 + 0.1 * Math.sin(this.time * 3));
     this.refreshBoard();
   }
 
+  longNote(type, L) { const c = capacity(type, L); return `Long: ${Math.round(100 * c.c / c.t)}% strength in compression`; }
+  showLabel(text, sub, bad, x, y) {
+    this.label.set(text + '|' + sub + (bad ? '!' : ''), { text, sub, bad });
+    // above the member, or below it near the top of the grid; never in front of the title line
+    const top = GRID_MAX_J * GRID - 0.4 * GRID, s = this.labelScale;
+    this.label.mesh.scale.setScalar(s);
+    this.label.mesh.position.set(x, y > top ? y - 0.7 * K - 0.6 * K * s : y + 0.35 * K + 0.68 * K * s, this.zP + 0.4);
+    this.label.mesh.visible = true;
+  }
+  // Ring and tag on the member (or deck joint) that failed first, as long as it is still in the drawing.
+  markFirst() {
+    const f = this.results && this.showStress ? this.results.first : null;
+    let x = 0, y = 0, on = false;
+    if (f) for (const m of this.members) {
+      const q = this.resultOf(m);
+      if (!q || !q.first) continue;
+      on = true;
+      if (f.joint) { x = f.joint[0] * GRID; y = f.joint[1] * GRID; } else { x = (m.i1 + m.i2) * GRID / 2; y = (m.j1 + m.j2) * GRID / 2; }
+      break;
+    }
+    this.firstRing.visible = on;
+    this.firstTag.mesh.visible = on && !this.label.mesh.visible;
+    if (!on) return;
+    this.firstRing.position.set(x, y, this.zP + 0.3);
+    this.firstRing.scale.setScalar(1.05 + 0.12 * Math.sin(this.time * 6));
+    this.firstTag.set('f' + f.k + f.mode, 'Broke first: ' + modeName(f));
+    this.firstTag.mesh.scale.setScalar(this.labelScale);
+    this.firstTag.mesh.position.set(x, y + 0.6 * K + 0.35 * K * this.labelScale, this.zP + 0.45);
+  }
+
   refreshBoard() {
     const left = this.level.budget - this.cost;
     // the bottom line of the board alternates between the controls and two building tips
-    const tips = [this.baseHint, 'Tip: hold up every deck joint, or the deck snaps there.', this.baseHint, 'Tip: triangles carry the load. Use the lower anchors.'];
+    const tips = [this.baseHint, 'Tip: hold up every deck joint, or the deck snaps there.', this.baseHint, 'Tip: triangles carry the load. Use the lower anchors.',
+      this.baseHint, `Three stars: cross for ${money(this.level.stars[1])} or less, with nothing broken.`];
     const hint = this.hint || tips[Math.floor(this.time / 6) % tips.length];
     const d = {
       title: this.title || '', big: `${money(left)} left`, hint, low: left < this.level.budget * 0.08,
@@ -432,6 +505,9 @@ export class Builder {
     for (const m of this.members) {
       const g = clamp((t - m.born) / 0.22, 0, 1);
       let col = m.type === 'road' ? this.colRoad : this.colSteel;
+      // on the flat drawing, members carry the colours of the last test
+      const q = extrude < 0.5 ? this.resultOf(m) : null;
+      if (q) col = stressColor(q.peak, _c);
       if (this.delHover && this.delHover.member === m) col = this.colDel;
       v.member(m.i1 * GRID, m.j1 * GRID, m.i2 * GRID, m.j2 * GRID, m.type === 'road', col, g <= 0 ? 0.001 : easeOutBack(g), (1 + 0.5 * (1 - g)) * flat);
       if (m.type === 'road') { road.add(key(m.i1, m.j1)); road.add(key(m.i2, m.j2)); }
@@ -465,6 +541,6 @@ export class Builder {
   show(on) {
     this.enabled = on;
     this.group.visible = on;
-    if (!on) { this.drag = null; this.ghost.visible = false; this.label.mesh.visible = false; }
+    if (!on) { this.drag = null; this.ghost.visible = false; this.label.mesh.visible = false; this.firstRing.visible = false; this.firstTag.mesh.visible = false; }
   }
 }

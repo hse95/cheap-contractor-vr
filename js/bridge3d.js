@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { enrich } from './rich.js';
 import { DECK_W, PAL } from './config.js';
 
-const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
 const _z = new THREE.Vector3(0, 0, 1), _x = new THREE.Vector3(1, 0, 0), _d = new THREE.Vector3(), _c = new THREE.Color();
 const STRUT_CAP = 1500;
 
@@ -60,7 +60,8 @@ export class BridgeView {
   }
 
   // One member from (ax, ay) to (bx, by). `grow` in [0, 1+] scales it from the a-end (snap-in animation).
-  member(ax, ay, bx, by, road, color, grow = 1, thick = 1) {
+  // `open` in [0, 1]: the road slab splits along its centre line and both halves swing down.
+  member(ax, ay, bx, by, road, color, grow = 1, thick = 1, open = 0) {
     if (road && bx < ax) { const tx = ax, ty = ay; ax = bx; ay = by; bx = tx; by = ty; }   // keep "up" consistent
     const dx = bx - ax, dy = by - ay;
     const L = Math.hypot(dx, dy), ang = Math.atan2(dy, dx);
@@ -72,7 +73,17 @@ export class BridgeView {
       this._beam(ax + ox, ay + oy, len, ang, 0.34 * thick, 0.2, this.zF, color);
       if (two) this._beam(ax + ox, ay + oy, len, ang, 0.34 * thick, 0.2, this.zB, color);
       // slab
-      if (this.ns < 260) {
+      if (open > 0.01) {
+        const hw = (this.zF - this.zB + 0.36) / 2, a = open * 1.5, c = Math.cos(ang), s = Math.sin(ang), ca = Math.cos(a), sa = Math.sin(a);
+        for (const d of [-1, 1]) {
+          if (this.ns >= 260) break;
+          // hinged at the edge girder (d = +1 front, -1 back)
+          const z = (this.zF + this.zB) / 2 + d * (hw - hw / 2 * ca), dn = 0.05 + hw / 2 * sa;
+          _q.setFromAxisAngle(_z, ang).multiply(_q2.setFromAxisAngle(_x, -d * a));
+          _m.compose(_p.set(ax + c * len / 2 + s * dn, ay + s * len / 2 - c * dn, z), _q, _s.set(len + 0.02, 0.1, hw));
+          this.slabs.setMatrixAt(this.ns, _m); this.slabs.setColorAt(this.ns, this.deckColor); this.ns++;
+        }
+      } else if (this.ns < 260) {
         const w = Math.max(0.5, this.zF - this.zB + 0.36);
         const zc = two ? (this.zF + this.zB) / 2 : this.zF - 0.05;
         const c = Math.cos(ang), s = Math.sin(ang);
@@ -215,7 +226,7 @@ export function braceFresh(stage, T, x, gap) {
 export function drawBraces(view, model, nodes, members, T, gap) {
   const hw = DECK_W / 2, col = view.braceColor;
   for (const X of model.xs) {
-    if (members[X.m].broken) continue;
+    if (members[X.m].broken || members[X.m].open || members[X.m].openK > 0) continue;      // (the bracing goes with the road)
     const a = nodes[X.a], b = nodes[X.b];
     const g = braceGrow(X.stage, T, (a.x + b.x) / 2, gap);
     if (g <= 0) continue;

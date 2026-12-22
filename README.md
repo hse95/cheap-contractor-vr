@@ -35,7 +35,23 @@ One grid cell is 3.5 m and the trucks are about 3 m tall, so a truss one cell ta
 
 ![A weak bridge breaks and the truck falls into the river](docs/fail.gif)
 
+**5. Find out why.** The Failed panel names the member that broke first, how it failed (pulled apart in tension, crushed or buckled in compression, or a deck joint bent too far), and what to try next. **Replay** shows the last seconds from outside, in slow motion at the moment of the break.
+
+![Slow-motion replay with the first broken member marked](docs/replay.gif)
+
+Back at the drawing, a **stress map** colours every member by the highest stress it reached and marks the one that broke first. Point at a member to read its number. **T** or the button on the console turns the map on and off.
+
 There are three levels, each with a wider gap and a heavier truck: Creek Crossing (28 m, 4 t pickup), Canyon Road (42 m, 6 t box truck), and The Big River (56 m, 11 t dump truck, with a rock pier in the middle).
+
+## Stars
+
+| Stars | What it takes | Level 1 | Level 2 | Level 3 |
+| --- | --- | --- | --- | --- |
+| 1 | Get across | any cost | any cost | any cost |
+| 2 | Nothing breaks, on a small budget | $13,000 | $23,000 | $40,000 |
+| 3 | Nothing breaks, on a smaller one | $11,500 | $19,000 | $34,500 |
+
+The console marks both targets on the budget bar. Your best result for each level is saved in the browser and shown on the title panel. The physics test checks that three stars can be reached on every level at every speed.
 
 ## Graphics
 
@@ -51,11 +67,10 @@ Rich uses no extra render passes: it is a few texture lookups inside the shaders
 ## Building rules
 
 - Joints snap to a 3.5 m grid. A member can be up to two cells long.
-- A member breaks when its force reaches its strength. Members longer than 5.25 m (one and a half cells) are weaker in compression, so short members and triangles work best.
+- A member breaks when its force reaches its strength. Members longer than 5.25 m (one and a half cells) are weaker in compression: a 7 m member keeps 56% of its strength there, and all of it in tension. The game tells you so while you draw one. A long member can therefore work as a bottom chord and buckle as a top chord.
 - The deck is not a rope. Where two road members run on in a line, the joint between them can bend only 6 degrees. Hold up every deck joint with a post, a diagonal or a brace, or the deck snaps there.
 - Members cannot lie on top of each other. A long member drawn over a joint is cut in two at that joint.
 - A road with nothing under or over it will not carry the truck on any level. Level 2 needs the lower anchors on the banks, and level 3 needs the pier, with members fanned out from it.
-- A good bridge costs about 60% of the budget or more.
 
 ## Controls
 
@@ -72,7 +87,7 @@ Rich uses no extra render passes: it is a few texture lookups inside the shaders
 | Horn / back to the drawing | A or X / hold B or Y |
 | Re-centre your seat | Press a thumbstick |
 
-With one controller, the trigger is the gas and the grip is the brake.
+With one controller, the trigger is the gas and the grip is the brake. On the first three drives after the page loads, a board in front of the windshield shows these controls until you start moving.
 
 ### Desktop
 
@@ -87,6 +102,8 @@ With one controller, the trigger is the gas and the grip is the brake.
 | Look around | Drag the mouse |
 | Cinematic camera (for recording) | C |
 | Autopilot, rebuild, horn | P, R, H |
+| Stress map | T |
+| Skip a replay | Enter |
 | Music, vignette, graphics | M, V, G |
 
 ## Run locally
@@ -110,11 +127,11 @@ node tests/browser.test.mjs          # desktop play-through, ?test=1, emulated Q
 node tests/make-readme-gifs.mjs      # re-records the animations above (needs ffmpeg)
 ```
 
-The physics test also drives about 50 player-style bridges from `tests/regression.json`: trusses that must hold at every speed, and bare decks, rope decks and half-finished trusses that must fail.
+The physics test also drives about 50 player-style bridges from `tests/regression.json`: trusses that must hold at every speed, and bare decks, rope decks and half-finished trusses that must fail. It also checks the star targets, the failure explanations, that the truck lands upright in the river, and that a replay matches the run it recorded.
 
 Opening the page with `?test=1` builds a strong and a weak bridge on every level and drives both.
 
-If the frame rate drops on the headset, switch Graphics to Classic on the title panel, and add `?mirrors=0` to the address to turn off the live mirrors.
+In VR the game watches its own frame rate. If it stays low, it steps down one stage at a time: a lower refresh rate (72 Hz), then lighter shading with less grass, then still mirrors, then the Classic look. This has been tested in an emulated headset only. If it is still not smooth, switch Graphics to Classic on the title panel, and add `?mirrors=0` to the address to turn off the mirrors.
 
 ## Credits
 

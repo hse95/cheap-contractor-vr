@@ -356,9 +356,15 @@ export class World {
       const rock = new THREE.CylinderGeometry(1, 1.9, h, 7, 3);
       const pos = rock.attributes.position;
       const R = rng(99);
+      // (vertices that share a position get the same jitter, so the rock has no open seam)
+      const jit = new Map();
       for (let i = 0; i < pos.count; i++) {
-        const y = pos.getY(i);
-        if (Math.abs(y) < h / 2 - 0.01) { pos.setX(i, pos.getX(i) * (1 + (R() - 0.5) * 0.3)); pos.setZ(i, pos.getZ(i) * (1 + (R() - 0.5) * 0.3)); }
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        if (Math.abs(y) > h / 2 - 0.01) continue;
+        const k = `${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)}`.replace(/-0\.000/g, '0.000');
+        if (!jit.has(k)) jit.set(k, [1 + (R() - 0.5) * 0.3, 1 + (R() - 0.5) * 0.3]);
+        const [jx, jz] = jit.get(k);
+        pos.setX(i, x * jx); pos.setZ(i, z * jz);
       }
       P.add(rock, PAL.rockB, Parts.mat(px, BED_Y - 0.6 + h / 2, 0, 0, 0.3, 0, 1.7, 1, 3.5));
       P.box(2.5, 0.4, DECK_W + 1.7, px, top - 0.2, 0, PAL.concrete);
@@ -478,7 +484,8 @@ export class World {
           grass.setColorAt(k, _c.copy(ga).lerp(gb, vnoise(xl * 0.06, z * 0.06, (side === 1 ? seedL : seedR) + 5)).multiplyScalar(0.84 + R() * 0.2));
           k++;
         }
-        grass.count = k;
+        this.grassN = k;
+        grass.count = this.lite ? k >> 1 : k;
         grass.visible = RICH.on;
         this.grass = grass;
         g.add(grass);
@@ -496,6 +503,13 @@ export class World {
       c.updateProjectionMatrix();
     }
     return g;
+  }
+
+  // Cheaper Rich look for a headset that cannot keep up (see quality.js).
+  setLite(on) {
+    RICH.u.uLite.value = on ? 1 : 0;
+    this.lite = on;
+    if (this.grass) this.grass.count = on ? this.grassN >> 1 : this.grassN;
   }
 
   // Switch between the Classic and the Rich look. Nothing is rebuilt: the shaders read one uniform.

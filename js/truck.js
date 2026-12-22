@@ -87,8 +87,8 @@ export class Truck {
     P.box(1.0, 0.22, wb + 2.7, 0, 0.8, 0.15, PAL.navyDark);
     P.box(1.3, 0.5, 1.4, 0, 0.98, zf - 0.3, PAL.navyDark);
     P.add(slopedBox(2.2, 0.4, 1.55, 0.18), C, Parts.mat(0, 1.3, zf - 0.325));
-    P.box(1.6, 0.42, 0.06, 0, 1.25, zf - 1.115, PAL.navyDark);
-    for (let i = 0; i < 4; i++) P.box(1.5, 0.035, 0.03, 0, 1.1 + i * 0.1, zf - 1.15, PAL.cream);
+    P.box(1.6, 0.34, 0.06, 0, 1.17, zf - 1.115, PAL.navyDark);
+    for (let i = 0; i < 3; i++) P.box(1.5, 0.035, 0.03, 0, 1.07 + i * 0.1, zf - 1.15, PAL.cream);
     for (const s of [-1, 1]) P.box(0.26, 0.18, 0.06, s * 0.93, 1.27, zf - 1.12, 0xfff3c4);
     P.box(2.34, 0.24, 0.26, 0, 0.74, zf - 1.2, PAL.cream);
     for (const s of [-1, 1]) P.box(0.12, 0.3, 0.5, s * 1.05, 0.62, zcm, PAL.navyDark);   // steps
@@ -117,13 +117,13 @@ export class Truck {
     P.box(2.1, 0.03, 0.54, 0, 1.545, zc0 + 0.3, 0x50547a);
     P.box(2.1, 0.035, 0.025, 0, 1.532, zc0 + 0.565, PAL.cream);
     P.box(2.1, 0.4, 0.2, 0, 1.12, zc0 + 0.15, PAL.navyDark);
-    P.box(0.62, 0.22, 0.22, -0.5, 1.665, zc0 + 0.4, PAL.navyDark);        // binnacle
-    P.box(0.66, 0.025, 0.2, -0.5, 1.785, zc0 + 0.4, 0x50547a);
+    P.box(0.6, 0.24, 0.2, -0.5, 1.67, zc0 + 0.35, PAL.navyDark);         // binnacle (behind the gauges)
+    P.box(0.61, 0.025, 0.23, -0.5, 1.8, zc0 + 0.36, 0x50547a);            // its hood
     P.box(0.3, 0.09, 0.02, 0.42, 1.42, zc0 + 0.556, PAL.navyDark);        // radio
     for (let i = 0; i < 3; i++) P.cyl(0.018, 0.018, 0.02, 8, 0.33 + i * 0.09, 1.33, zc0 + 0.556, PAL.cream, Math.PI / 2);
     for (const x of [-0.95, 0.0, 0.95]) for (let i = 0; i < 2; i++) P.box(0.16, 0.012, 0.02, x, 1.46 + i * 0.03, zc0 + 0.556, PAL.navyDark);   // vents
     P.box(0.5, 0.16, 0.02, 0.6, 1.18, zc0 + 0.256, PAL.navy);             // glove box
-    P.cyl(0.03, 0.03, 0.34, 6, -0.5, 1.42, zc0 + 0.6, PAL.navyDark, -1.15);   // steering column
+    P.cyl(0.03, 0.03, 0.42, 6, -0.5, 1.57, zc0 + 0.6, PAL.navyDark, 0.85);     // steering column
     // seats
     for (const x of [-0.5, 0.5]) {
       P.box(0.58, 0.14, 0.56, x, 1.22, zc0 + 1.15, 0x50547a);
@@ -138,8 +138,8 @@ export class Truck {
     P.box(0.03, 0.16, 0.03, 0, 2.63, zc0 + 0.08, PAL.navyDark);
     // side mirror arms + housings
     for (const s of [-1, 1]) {
-      P.box(0.3, 0.03, 0.03, s * 1.24, 2.22, zc0 + 0.04, PAL.navyDark);
-      P.box(0.3, 0.03, 0.03, s * 1.24, 1.98, zc0 + 0.04, PAL.navyDark);
+      P.box(0.26, 0.025, 0.025, s * 1.21, 2.2, zc0 - 0.03, PAL.navyDark);
+      P.box(0.26, 0.025, 0.025, s * 1.21, 2.0, zc0 - 0.03, PAL.navyDark);
       P.box(0.22, 0.36, 0.05, s * 1.42, 2.1, zc0 + 0.03, C, 0, s === -1 ? 0.35 : -0.6);
     }
 
@@ -201,13 +201,15 @@ export class Truck {
 
     // ---- steering wheel ----
     const SW = new Parts();
-    SW.add(new THREE.TorusGeometry(0.2, 0.024, 6, 20), 0x26283a);
-    SW.box(0.38, 0.045, 0.03, 0, 0, 0, 0x26283a);
-    SW.box(0.045, 0.2, 0.03, 0, -0.1, 0, 0x26283a);
-    SW.cyl(0.05, 0.05, 0.04, 10, 0, 0, 0.01, PAL.terracotta, Math.PI / 2);
+    SW.add(new THREE.TorusGeometry(0.23, 0.017, 6, 28), 0x2f3247);
+    SW.box(0.2, 0.035, 0.02, -0.12, -0.035, 0, 0x2f3247, 0, 0, 0.3);
+    SW.box(0.2, 0.035, 0.02, 0.12, -0.035, 0, 0x2f3247, 0, 0, -0.3);
+    SW.box(0.035, 0.2, 0.02, 0, -0.12, 0, 0x2f3247);
+    SW.box(0.05, 0.03, 0.036, 0, 0.23, 0, PAL.cream);                     // mark at the top of the rim, shows how far it is turned
+    SW.cyl(0.055, 0.055, 0.035, 12, 0, -0.01, 0.01, PAL.terracotta, Math.PI / 2);
     this.steerGroup = new THREE.Group();
-    this.steerGroup.position.set(-0.5, 1.48, zc0 + 0.76);
-    this.steerGroup.rotation.x = -0.42;
+    this.steerGroup.position.set(-0.5, 1.72, zc0 + 0.73);         // the gauges show through its open upper half
+    this.steerGroup.rotation.x = -0.5;
     this.steerWheel = new THREE.Mesh(SW.build(), vcMaterial());
     this.steerGroup.add(this.steerWheel);
     this.body.add(this.steerGroup);
@@ -215,16 +217,19 @@ export class Truck {
     // ---- gauges ----
     this.cluster = new TextPlane(0.56, 0.19, drawCluster, 900);
     this.cluster.mesh.material.transparent = false; this.cluster.mesh.material.depthWrite = true;
-    this.cluster.mesh.position.set(-0.5, 1.672, zc0 + 0.518);
+    this.cluster.mesh.position.set(-0.5, 1.678, zc0 + 0.49);
     this.cluster.mesh.rotation.x = -0.25;
     this.body.add(this.cluster.mesh);
     this.display = new TextPlane(0.5, 0.22, drawDisplay, 1000);
     this.display.mesh.material.transparent = false; this.display.mesh.material.depthWrite = true;
-    this.display.mesh.position.set(0.2, 1.69, zc0 + 0.4);
-    this.display.mesh.rotation.set(-0.18, -0.42, 0, 'YXZ');
+    // (set back on the dash and close to the middle, so all of it is in view from the driver's seat)
+    this.display.mesh.position.set(0.142, 1.69, zc0 + 0.2);
+    this.display.mesh.scale.setScalar(0.8);
+    this.display.mesh.rotation.set(-0.18, -0.5, 0, 'YXZ');
     this.body.add(this.display.mesh);
     const dispBack = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.26, 0.05), new THREE.MeshLambertMaterial({ color: PAL.navyDark }));
-    dispBack.position.set(0.2, 1.69, zc0 + 0.4).add(new THREE.Vector3(0.012, -0.005, -0.03));
+    dispBack.scale.set(0.8, 0.8, 1);
+    dispBack.position.set(0.142, 1.69, zc0 + 0.2).add(new THREE.Vector3(0.014, -0.005, -0.03));
     dispBack.rotation.copy(this.display.mesh.rotation);
     this.body.add(dispBack);
 

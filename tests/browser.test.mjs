@@ -253,14 +253,42 @@ const GAP = LEVELS.map(l => l.gap);
   await shot(page, '05-drive-cockpit');
   const gauge = await page.evaluate(() => __game.internals.game.truck.cluster.key);
   check('desktop: speedometer and stress gauge are live', /^\d+:\d+$/.test(gauge) && !gauge.startsWith('0:'), gauge);
-  await page.keyboard.press('KeyC'); await step(page, 1.3);
+  // Switching cameras on a moving truck: the camera must leave and enter the cab over the top, never through the truck.
+  const camPath = async () => {
+    let low = 9, n = 0;
+    for (let k = 0; k < 26; k++) {
+      await step(page, 0.05);
+      const c = await page.evaluate(() => {
+        const I = __game.internals, g = I.game.truck.group, V3 = I.camera.position.constructor, w = I.camera.getWorldPosition(new V3());
+        const eye = g.localToWorld(I.game.truck.seatEye.clone()), l = g.worldToLocal(w.clone());
+        return { over: Math.abs(l.x) < 1.2 && Math.abs(l.z) < 2.8, away: w.distanceTo(eye), above: w.y - eye.y };
+      });
+      if (c.over && c.away > 0.75) { n++; low = Math.min(low, c.above / c.away); }
+    }
+    return { low, n };
+  };
+  await page.keyboard.press('KeyC');
+  const out = await camPath();
   await shot(page, '06-drive-cinematic');
   await page.keyboard.press('KeyC');
+  const back = await camPath();
+  check('desktop: the camera passes over the cab, not through it, when switched while driving', out.low > 0.5 && back.low > 0.5, `lowest angle over the truck ${out.low.toFixed(2)} out (${out.n} frames), ${back.low.toFixed(2)} in (${back.n})`);
   for (let k = 0; k < 120 && !(await info(page)).panel; k++) await step(page, 0.25);
   await step(page, 0.6);
   i = await info(page);
   check('desktop: strong bridge -> success panel', i.success && i.panel && i.broken === 0, `max stress ${(i.maxStress * 100).toFixed(0)}%`);
+  await step(page, 1.2);
   await shot(page, '07-success');
+  const bestNow = await page.evaluate(() => __game.best(0));
+  check('desktop: the crossing earns two stars and is saved as the best', i.stars === 2 && bestNow.stars === 2 && bestNow.cost === i.cost, `${bestNow.stars} stars, $${bestNow.cost}`);
+  // replay of the crossing, skipped with Enter, comes back to the same panel
+  await page.evaluate(() => __game.replay()); await step(page, 2.5);
+  i = await info(page);
+  check('desktop: Replay shows the crossing from outside', i.state === 'replay' && i.view === 'replay' && !i.panel);
+  await shot(page, '07b-replay-crossing');
+  await page.keyboard.press('Enter'); await step(page, 1.3);
+  i = await info(page);
+  check('desktop: Enter skips the replay and the result panel returns', i.state === 'result' && i.panel && !i.replay && i.success);
 
   // Rebuild keeps the design; then the weak bridge must fail
   p = await screenOf(page, btn('resultPanel', 1));
@@ -287,6 +315,44 @@ const GAP = LEVELS.map(l => l.gap);
   await step(page, 1.2);
   check('desktop: "Failed" panel is shown', (await info(page)).panel);
   await shot(page, '11-fail-panel');
+
+  // the panel explains the failure; slow-motion replay marks the member; the drawing shows the stress map
+  i = await info(page);
+  check('desktop: the Failed panel says why', /deck snapped at a joint/.test(i.why), i.why);
+  await page.evaluate(() => __game.replay());
+  const seen = { slow: 1, tag: false, frames: 0 };
+  for (let k = 0; k < 200 && (await info(page)).replay; k++) {
+    await step(page, 0.2); seen.frames++;
+    const q = await page.evaluate(() => ({ rate: __game.internals.game.rate, tag: __game.internals.tagBoard.mesh.visible, x: __game.internals.game.shown ? __game.internals.game.shown.w[2] : 0 }));
+    if (q.tag && !seen.tag) { seen.tag = true; await shot(page, '11b-replay-broke-first'); }
+    seen.slow = Math.min(seen.slow, q.rate);
+  }
+  await step(page, 1.2);
+  i = await info(page);
+  check('desktop: the replay slows down at the break, marks the first member and ends by itself', seen.slow < 0.3 && seen.tag && i.panel && i.state === 'sunk' && i.view === 'third', `slowest ${seen.slow.toFixed(2)}x, ${(seen.frames * 0.2).toFixed(1)} s long`);
+  await page.evaluate(() => __game.rebuild()); await step(page, 1.6);
+  const map = await page.evaluate(() => { const b = __game.internals.builder; return { n: b.results ? b.results.map.size : 0, members: b.members.length, ring: b.firstRing.visible, btn: __game.internals.toolbar.buttons[10].mesh.visible }; });
+  check('desktop: Rebuild shows the stress map with the first broken member marked', map.n === map.members && map.ring && map.btn, `${map.n} members coloured`);
+  await shot(page, '11c-stress-map');
+  await page.keyboard.press('KeyT'); await step(page, 0.2);
+  check('desktop: T hides the stress map', await page.evaluate(() => { const b = __game.internals.builder; return !b.showStress && !b.firstRing.visible; }));
+  await page.keyboard.press('KeyT'); await step(page, 0.2);
+  await page.evaluate(() => { __game.start(2); }); await step(page, 0.6);
+  check('desktop: another level starts without the last level\'s stress map or message', await page.evaluate(() => { const b = __game.internals.builder; return !b.results && !(b.hintT > 0 && /last test/.test(b.hint)); }));
+  await page.evaluate(() => { __game.start(0); }); await step(page, 0.6);
+  // a long member warns about compression while it is being drawn
+  {
+    await page.evaluate(() => { __game.internals.builder.clear(); __game.setTool('steel'); }); await step(page, 0.2);
+    const a = await screenOf(page, V(1 * GRID, 1 * GRID, 2.3)), b = await screenOf(page, V(3 * GRID, 1 * GRID, 2.3));
+    await page.mouse.move(a.x, a.y); await step(page, 0.1); await page.mouse.down(); await step(page, 0.1);
+    await page.mouse.move(b.x, b.y, { steps: 3 }); await step(page, 0.15);
+    const label = await page.evaluate(() => __game.internals.builder.label.key);
+    await page.mouse.up(); await step(page, 0.1);
+    check('desktop: drawing a 7 m member warns that it is weak in compression', /56% strength in compression/.test(label), label);
+    await page.mouse.move(640, 250);
+    await page.evaluate(() => { __game.load('weak'); }); await step(page, 0.4);
+    await page.keyboard.press('Enter'); await step(page, 0.2); await untilState(page, 'drive'); await step(page, 0.3);
+  }
 
   // Retry re-runs the same bridge; Next level works from a success
   await page.evaluate(() => { __game.autopilot(false); __game.retry(); }); await step(page, 1.5);
@@ -316,11 +382,15 @@ const GAP = LEVELS.map(l => l.gap);
 {
   const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
   const errs = watch(page, 'selftest');
+  // a player's saved bridge must survive opening the self-test page
+  await page.goto(URL0 + '?manual=1');
+  await page.evaluate(() => localStorage.setItem('ccvr.design.0', '{"members":[[0,0,1,0,"road"]],"joints":[]}'));
   await page.goto(URL0 + '?test=1');
   await page.waitForFunction(() => window.__testResults && window.__testResults.done, null, { timeout: 240000 });
   const r = await page.evaluate(() => window.__testResults);
   for (const row of r.rows) check(`?test=1: level ${row.level} ${row.design} bridge ${row.design === 'strong' ? 'holds' : 'fails'}`, row.ok, `max stress ${row.maxStress}%, broken ${row.broken}, cost $${row.cost}`);
   check('?test=1: overall result', r.pass && !r.error, r.error || '');
+  check('?test=1: the saved bridges are not touched', (await page.evaluate(() => localStorage.getItem('ccvr.design.0'))).length < 60);
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(OUT, '14-selftest-report.png') });
   check('?test=1: no console errors', errs.length === 0, errs.slice(0, 6).join(' | '));
@@ -483,6 +553,11 @@ const GAP = LEVELS.map(l => l.gap);
     });
     check('webxr: head is at the driver seat, facing down the road, horizon level', seat.d < 0.12 && seat.fx > 0.9 && seat.up > 0.995, `offset ${seat.d.toFixed(3)} m`);
 
+    // the controls are written on the board over the bridge entrance
+    const board = await page.evaluate(() => ({ on: __game.internals.stageBoard.mesh.visible, text: __game.internals.stageBoard.key }));
+    check('webxr: a board in front of the truck explains the controls', board.on && /Right trigger: gas/.test(board.text) && /Tilt both hands/.test(board.text));
+    await page.screenshot({ path: path.join(OUT, '22c-vr-controls-board.png') });
+
     // controls: right trigger = gas, left trigger = brake, tilt = steering, thumbstick = steering
     const c0 = await page.evaluate(() => __game.internals.input.drive());
     await trigger('right', 0.8);
@@ -539,6 +614,63 @@ const GAP = LEVELS.map(l => l.gap);
     await page.evaluate(() => __game.step(1.5)); await frames(5);
     await page.screenshot({ path: path.join(OUT, '25-vr-fail-third-person.png') });
     check('webxr: "Failed" panel is shown in VR', (await info(page)).panel);
+    // the whole panel is inside a 90 degree field of view
+    const ang = await page.evaluate(() => {
+      const I = __game.internals, V3 = I.camera.position.constructor, P = I.resultPanel; I.camera.updateMatrixWorld(true); P.updateMatrixWorld(true);
+      const inv = I.camera.matrixWorld.clone().invert(); let m = 0;
+      for (const sx of [-1, 1]) for (const sy of [-1, 1]) { const v = new V3(sx * P.w / 2, sy * P.h / 2, 0).applyMatrix4(P.matrixWorld).applyMatrix4(inv); m = Math.max(m, Math.abs(Math.atan2(v.x, -v.z)) * 57.3, Math.abs(Math.atan2(v.y, -v.z)) * 57.3); }
+      return m;
+    });
+    check('webxr: the whole panel is in view', ang < 43, `outer edge at ${ang.toFixed(0)} degrees`);
+
+    // replay in VR: a fixed viewpoint over the river; the trigger skips it
+    await aim('right', btn('resultPanel', 2));
+    await trigger('right', 1); await trigger('right', 0);
+    await page.evaluate(() => __game.step(0.8)); await frames(4);
+    const rp = async () => page.evaluate(() => { const I = __game.internals, V3 = I.camera.position.constructor; const h = I.camera.getWorldPosition(new V3()); return { state: __game.state, view: __game.info.view, head: h.toArray(), up: new V3(0, 1, 0).applyQuaternion(I.rig.quaternion).y, skip: __game.internals.game.replay ? true : false }; });
+    const r1 = await rp();
+    await page.evaluate(() => __game.step(3.2)); await frames(4);
+    await page.screenshot({ path: path.join(OUT, '26-vr-replay.png') });
+    const r2 = await rp();
+    const drift = Math.hypot(r2.head[0] - r1.head[0], r2.head[1] - r1.head[1], r2.head[2] - r1.head[2]);
+    check('webxr: Replay button plays the break from a fixed spot with a level horizon', r1.state === 'replay' && r2.state === 'replay' && r2.view === 'replay' && drift < 0.05 && r2.up > 0.999, `viewpoint moved ${drift.toFixed(3)} m`);
+    await trigger('right', 1); await trigger('right', 0);
+    await page.evaluate(() => __game.step(1.2)); await frames(4);
+    i = await info(page);
+    check('webxr: the trigger skips the replay and the panel returns', i.state === 'sunk' && i.panel && i.view === 'third');
+
+    // one controller only: its trigger is the gas, its grip the brake, its roll steers
+    await page.evaluate(() => { window.__xr.controllers.left.connected = false; }); await frames(6);
+    await page.evaluate(() => { __game.rebuild(); __game.step(0.8); __game.load('strong'); __game.step(0.5); __game.tryIt(); });
+    for (let t = 0; t < 16 && (await info(page)).state !== 'drive'; t += 0.5) { await page.evaluate(() => __game.step(0.5)); await frames(2); }
+    const one = await page.evaluate(() => __game.internals.input.xr.filter(c => c.src).length);
+    await page.evaluate(() => window.__xr.controllers.right.updateButtonValue('squeeze', 1)); await frames(4);
+    const o1 = await page.evaluate(() => __game.internals.input.drive());
+    await page.evaluate(() => window.__xr.controllers.right.updateButtonValue('squeeze', 0));
+    await trigger('right', 1);
+    const o2 = await page.evaluate(() => __game.internals.input.drive());
+    for (let k = 0; k < 80 && !(await info(page)).panel; k++) { await page.evaluate(() => __game.step(0.4)); await frames(1); }
+    await trigger('right', 0);
+    i = await info(page);
+    check('webxr: a full drive works with one controller', one === 1 && o1.brake > 0.9 && o1.gas === 0 && o2.gas > 0.9 && i.success, `${one} controller, crossed: ${i.success}`);
+
+    // automatic quality: feed it slow frames and check each step
+    const steps = await page.evaluate(() => {
+      const I = __game.internals, q = I.quality, out = [];
+      q.reset(90); I.world.setLite(false);
+      const feed = (ms, n) => { for (let k = 0; k < n; k++) q.sample(ms, true); };
+      const look = () => ({ tier: q.tier, hz: q.hz, lite: !!I.world.lite, rich: __game.info.rich, grass: I.world.grass.count });
+      feed(11.2, 2000); out.push(look());                              // steady 90 Hz: nothing happens
+      feed(300, 5); feed(11.2, 400); out.push(look());                 // a pause is not a slow frame rate
+      feed(16, 300); out.push(look());                                 // 62 fps: ask for 72 Hz
+      feed(14.0, 2000); out.push(look());                              // holds 72: stop there
+      feed(22, 300); out.push(look()); feed(22, 300); out.push(look()); feed(22, 300); out.push(look());
+      return out;
+    });
+    const [a0, a1, a2, a3, b1, b2, b3] = steps;
+    check('webxr: quality stays put when the frame rate is fine', a0.tier === 0 && a1.tier === 0);
+    check('webxr: slow frames first drop to 72 Hz, then lighter Rich, then no live mirrors, then Classic', a2.tier === 1 && a2.hz === 72 && a3.tier === 1 && b1.tier === 2 && b1.lite && b1.rich && b1.grass < a0.grass && b2.tier === 3 && b2.rich && b3.tier === 4 && !b3.rich,
+      steps.map(q => `${q.tier}${q.rich ? 'R' : 'C'}`).join(' '));
 
     await page.evaluate(() => __game.internals.renderer.xr.getSession().end());
     await page.waitForFunction(() => !window.__game.info.xr, null, { timeout: 15000 });

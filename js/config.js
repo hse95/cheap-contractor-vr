@@ -1,7 +1,7 @@
 // Cheap Contractor VR - shared constants, palette and level data.
 // Units: metres, kilograms, seconds, newtons.
 
-export const VERSION = '1.3.0';
+export const VERSION = '1.4.0';
 
 // One grid cell is 3.5 m, so a truss one cell tall clears the truck (about 3 m) and its top
 // chords can be braced overhead like a real through truss.
@@ -31,6 +31,7 @@ export const LEVELS = [
     blurb: 'A small gap and a light truck. What could go wrong?',
     gap: 8 * GRID,
     budget: 15000,
+    stars: [13000, 11500],          // cost for two stars and for three stars
     anchors: [[0, 0], [8, 0], [0, -2], [8, -2]],
     truck: { name: 'Pickup', mass: 4000, wb: 3.2, accel: 3.4, color: 0xe07a5f, cargo: 'crates' },
   },
@@ -39,6 +40,8 @@ export const LEVELS = [
     blurb: 'Wider gap, heavier truck. Triangles are your friends.',
     gap: 12 * GRID,
     budget: 27000,
+    stars: [23000, 19000],
+    needsLow: true,                 // cannot be done without the lower anchors
     anchors: [[0, 0], [12, 0], [0, -2], [12, -2]],
     truck: { name: 'Box truck', mass: 6000, wb: 3.8, accel: 3.0, color: 0xf2cc8f, cargo: 'box' },
   },
@@ -47,6 +50,8 @@ export const LEVELS = [
     blurb: 'A long span with one rock in the middle. Fan your members out from it.',
     gap: 16 * GRID,
     budget: 44000,
+    stars: [40000, 34500],
+    needsLow: true,
     anchors: [[0, 0], [16, 0], [0, -2], [16, -2], [8, -3]],
     pier: [8, -3],
     truck: { name: 'Dump truck', mass: 11000, wb: 4.2, accel: 2.7, color: 0x81b29a, cargo: 'gravel' },
@@ -113,6 +118,12 @@ export const WIN_LINES = [
   'The client is happy. The bridge is nervous.',
   'Cheap, and somehow still standing.',
 ];
+
+// Rating for a crossing: 1 star for getting across, more for a cheap bridge that stays whole.
+export function starsFor(level, cost, broken) {
+  if (broken > 0) return 1;
+  return cost <= level.stars[1] ? 3 : cost <= level.stars[0] ? 2 : 1;
+}
 
 // Member capacity in tension and compression (N).
 export function capacity(type, L) {

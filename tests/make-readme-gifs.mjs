@@ -130,6 +130,14 @@ await play(1.6);
 await frame(14);
 end('fail');
 
+// ---------- replay: slow motion from outside, then the stress map on the drawing ----------
+await page.evaluate(() => __game.replay());
+await step(0.9);
+begin('replay');
+await until(i => !i.replay, 1.5, 90);
+end('replay');
+await step(1.2);
+
 // ---------- 5. rich: the same drive in the Rich look ----------
 await page.evaluate(() => { if (!__game.info.rich) __game.toggleGraphics(); __game.start(0); });
 await step(1.0);

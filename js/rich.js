@@ -13,6 +13,7 @@ export const RICH = {
   on: false,
   u: {
     uRich: { value: 0 },
+    uLite: { value: 0 },                                // 1 = cheaper Rich (set by quality.js on a slow headset)
     uTime: { value: 0 },
     uNoise: { value: null },
     uSunDir: { value: new THREE.Vector3(0.72, 0.5, 0.48).normalize() },
@@ -85,7 +86,7 @@ const WORLD_V = `
     #endif
     vRichW = (modelMatrix * richP).xyz;
   }`;
-const PARS_F = 'varying vec3 vRichW;\nuniform float uRich, uTime, uWaterY;\nuniform sampler2D uNoise;\nuniform vec3 uSunDir, uSkyHor, uSunCol;\n';
+const PARS_F = 'varying vec3 vRichW;\nuniform float uRich, uLite, uTime, uWaterY;\nuniform sampler2D uNoise;\nuniform vec3 uSunDir, uSkyHor, uSunCol;\n';
 
 // kind: 'ground' (static scenery), 'metal' (truck, bridge), 'tree' (instanced foliage), 'far' (mountains)
 export function enrich(material, kind) {
@@ -126,14 +127,17 @@ export function enrich(material, kind) {
         if (uRich > 0.5) {
           // grain at two sizes, following the surface in all three directions
           vec2 ruv = vRichW.xz + vRichW.y * vec2(0.61, 0.37);
-          float rg = texture2D(uNoise, ruv * 0.021).b * 0.6 + texture2D(uNoise, ruv * 0.19).b * 0.4;
+          float rg = texture2D(uNoise, ruv * 0.021).b;
+          if (uLite < 0.5) rg = rg * 0.6 + texture2D(uNoise, ruv * 0.19).b * 0.4;
           rg = smoothstep(0.28, 0.72, rg);
           diffuseColor.rgb *= 0.82 + 0.34 * rg;
           ${kind === 'ground' ? `
           // steep faces show rock layers
-          float rsteep = smoothstep(0.35, 0.8, 1.0 - abs(dot(normal, normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz))));
-          float rlay = texture2D(uNoise, vec2(vRichW.y * 0.085 + rg * 0.05, 0.37 + (vRichW.x + vRichW.z) * 0.006)).b;
-          diffuseColor.rgb *= mix(1.0, 0.8 + 0.4 * smoothstep(0.3, 0.7, rlay), rsteep);
+          if (uLite < 0.5) {
+            float rsteep = smoothstep(0.35, 0.8, 1.0 - abs(dot(normal, normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz))));
+            float rlay = texture2D(uNoise, vec2(vRichW.y * 0.085 + rg * 0.05, 0.37 + (vRichW.x + vRichW.z) * 0.006)).b;
+            diffuseColor.rgb *= mix(1.0, 0.8 + 0.4 * smoothstep(0.3, 0.7, rlay), rsteep);
+          }
           // wet rock just above the water
           diffuseColor.rgb *= mix(1.0, 0.62, smoothstep(uWaterY + 1.5, uWaterY + 0.15, vRichW.y + (rg - 0.5) * 0.9));` : ''}
         }`);
@@ -219,14 +223,14 @@ export function richWaterMaterial(fog) {
       }`,
     fragmentShader: `
       uniform vec3 deep, shallow, rock, fogOut, uSunDir, uSkyTop, uSkyMid, uSkyHor, uSunCol, uPier;
-      uniform float fogNear, fogFar, uTime;
+      uniform float fogNear, fogFar, uTime, uLite;
       uniform sampler2D uNoise;
       varying vec3 vW; varying vec3 vN; varying float vCrest; varying float vBank; varying float vDepth;
       ${SKY_GLSL}
       void main(){
         // small ripples: two layers of the slope field sliding past each other with the flow
         vec2 r1 = texture2D(uNoise, vW.xz * 0.085 + vec2(0.01, -0.055) * uTime).rg - 0.5;
-        vec2 r2 = texture2D(uNoise, vW.xz * 0.23 + vec2(-0.03, -0.11) * uTime).rg - 0.5;
+        vec2 r2 = uLite < 0.5 ? texture2D(uNoise, vW.xz * 0.23 + vec2(-0.03, -0.11) * uTime).rg - 0.5 : r1.yx;
         float dist = distance(cameraPosition, vW);
         float calm = 1.0 - smoothstep(60.0, 220.0, dist);            // far water goes smooth instead of shimmering
         vec3 n = normalize(vN + vec3(r1.x + r2.x * 0.6, 0.0, r1.y + r2.y * 0.6) * (0.55 * calm + 0.08));
@@ -250,7 +254,7 @@ export function richWaterMaterial(fog) {
         float wall = smoothstep(11.0, 0.5, dBank) * (1.0 - smoothstep(0.25, 0.75, rd.y));
         refl = mix(refl, rock * 0.75, wall * 0.8);
         float sd = max(dot(rd, uSunDir), 0.0);
-        vec3 glint = uSunCol * (pow(sd, 420.0) * 2.2 + pow(sd, 36.0) * 0.14) * (1.0 - wall);
+        vec3 glint = uSunCol * ((uLite < 0.5 ? pow(sd, 420.0) * 2.2 : 0.0) + pow(sd, 36.0) * 0.14) * (1.0 - wall);
 
         vec3 col = mix(body, refl, fres) + glint;
 
