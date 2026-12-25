@@ -530,7 +530,7 @@ function startBuild(i) {
   builder.show(true);
   builder.baseHint = presenting()
     ? 'Trigger: drag from a joint to a grid point.  Grip: delete.  B / Y: undo.'
-    : TOUCH ? 'Drag from joint to joint to draw. Pinch to zoom.' : 'Drag from a joint to a grid point.  Right-click deletes.';
+    : TOUCH ? 'Swipe along the dots to build, or tap one joint and then the next.' : 'Drag from a joint to a grid point.  Right-click deletes.';
   phone.z = 1; phone.x = phone.y = 0;
   toolbar.show(); setTool(builder.tool === 'delete' ? 'road' : builder.tool); refreshToolbar();
   tweens.add(0.5, k => { game.extrude = Math.min(game.extrude, 1 - k); });
@@ -1099,6 +1099,7 @@ function phoneBuildPose(P, Q) {
   P.set(cx + phone.x - (rx - W / 2) / s, cy + phone.y + (ry - H / 2) / s, DECK_W / 2 + d0 / phone.z);
   Q.identity();
   // labels on the drawing: a fixed size on the screen, clear of the buttons
+  builder.touchRing = 30 / (s * 0.36 * K); builder.selRing = 17 / (s * 0.36 * K);
   const K1 = builder.labelScale = 21 / s, half = 2.8 * K * K1;
   builder.labelX = [cx + phone.x - r.w / 2 / s + half, cx + phone.x + r.w / 2 / s - half];
   if (game.state === 'launch') {
@@ -1127,15 +1128,15 @@ function syncTouch() {
   let finger = null;
   const empty = !builder.members.length;
   if (mode === 'build' && empty && cam.blendT >= 1) {
-    // the first move: from the left anchor to the next grid point
-    const t = game.time % 2.8, k = easeInOut(clamp((t - 0.5) / 1.2, 0, 1));
-    _v1.set(k * GRID, 0, DECK_W / 2).project(camera);
+    // the first move: swipe from the left anchor along the road
+    const t = game.time % 2.8, k = easeInOut(clamp((t - 0.5) / 1.6, 0, 1));
+    _v1.set(k * 4 * GRID, 0, DECK_W / 2).project(camera);
     _tip.x = (_v1.x + 1) / 2 * stage.w; _tip.y = (1 - _v1.y) / 2 * stage.h; _tip.a = clamp(t * 4, 0, 1) * clamp((2.6 - t) * 4, 0, 1);
     finger = _tip;
   }
   touch.sync({
     mode, level: game.levelIndex, best, music: settings.music, gfx: settings.rich ? 'Rich' : 'Classic',
-    cost: builder.cost, tool: builder.tool, tip: builder.shownHint || '', warn: !!builder.shownWarn, empty, drawing: !!builder.drag, finger,
+    cost: builder.cost, tool: builder.tool, tip: builder.shownHint || '', warn: !!builder.shownWarn, empty, drawing: !!(builder.drag || builder.sel), finger,
     hasStress: !!builder.results, stressOn: builder.showStress, zoomed: phone.z > 1.04,
     capHead: game.caption ? game.caption[0] : '', capText: game.caption ? game.caption[1] : '', canSkip: game.braceRun && game.braceT > 0.3,
     stress: sim ? sim.maxRatioNow : 0, broken: !!(sim && sim.brokenCount), coach: !!game.boardUntilMoving, result: resultData,

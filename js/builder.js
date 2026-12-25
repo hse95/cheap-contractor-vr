@@ -32,6 +32,8 @@ export class Builder {
     this.results = null;        // last test: { map: member key -> { peak, mode, first }, first }
     this.showStress = true;
     this.touch = false;         // finger input: act when the finger lifts, larger targets, no hover
+    this.sel = null;            // joint chosen by a tap: the next tap builds from here
+    this.touchRing = 1; this.selRing = 1;      // ring sizes, set by the phone camera
     this.tapInfo = null;        // member that was tapped, shown for a moment
     this.colSteel = new THREE.Color(PAL.steel);
     this.colRoad = new THREE.Color(0x5b5f7d);
@@ -176,7 +178,7 @@ export class Builder {
       if (!Array.isArray(q) || !int(q[0]) || !int(q[1]) || !this.valid(q[0], q[1])) continue;
       this.ensureJoint(q[0], q[1], born);
     }
-    this.drag = null;
+    this.drag = null; this.sel = null;
     this.changed();
   }
 
@@ -212,7 +214,7 @@ export class Builder {
     this.load({ members: [], joints: [] }, false);
     this.audio.remove();
   }
-  setTool(t) { this.tool = t; this.drag = null; }
+  setTool(t) { this.tool = t; this.drag = null; if (t === 'delete') this.sel = null; }
   say(text, warn = true, seconds = 2.6) { this.hint = text; this.hintT = seconds; this.hintWarn = warn; }
   setResults(r) { this.results = r; }
   // result of the last test for a member of the drawing, or null (new or changed members have none)
@@ -300,13 +302,110 @@ export class Builder {
     this.audio.remove();
     this.changed();
   }
-  // Finger input: take back the joint that a cancelled or empty drag created.
-  dropFresh(d) {
-    const k = key(d.i, d.j);
-    if (!d.fresh || this.anchors.has(k) || this.members.some(m => key(m.i1, m.j1) === k || key(m.i2, m.j2) === k)) return;
-    this.joints.delete(k); this.history.pop(); this.changed();
+  // ---------- drawing with a finger ----------
+  // Swipe: a member is built from joint to joint as the finger passes them, and taken back when the
+  // finger goes back the same way. Tap: choose a joint, then tap the next one. One undo step per swipe.
+  nearest(x, y, bonus = 0) {
+    let best = null;
+    const ci = Math.round(x / GRID), cj = Math.round(y / GRID);
+    for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) {
+      if (!this.valid(i, j)) continue;
+      const d = Math.hypot(x / GRID - i, y / GRID - j), w = d - (this.joints.has(key(i, j)) ? bonus : 0);
+      if (d < 0.95 && (!best || w < best.w)) best = { i, j, x, y, d, w };
+    }
+    return best;
   }
-  cancelDrag() { const d = this.drag; this.drag = null; if (d && this.touch) this.dropFresh(d); }
+  // Builds from one grid point to another, in equal steps when it is too long for one member.
+  // Returns 'built', 'there' (nothing was missing) or the reason why not.
+  lay(i1, j1, i2, j2, d) {
+    const L = Math.hypot(i2 - i1, j2 - j1) * GRID;
+    let n = 1;
+    if (L > MAX_LEN + 1e-6) {
+      let a = Math.abs(i2 - i1), b = Math.abs(j2 - j1);
+      while (b) [a, b] = [b, a % b];
+      n = a;
+      if (L / n > MAX_LEN + 1e-6) return this.why(i1, j1, i2, j2, this.tool);
+    }
+    const di = (i2 - i1) / n, dj = (j2 - j1) / n;
+    for (let k = 1; k <= n; k++) if (!this.valid(i1 + di * k, j1 + dj * k)) return 'Cannot build inside the rock';
+    const before = JSON.stringify(this.getDesign());
+    let built = false, why = null;
+    for (let k = 0; k < n && !why; k++) {
+      const a = [i1 + di * k, j1 + dj * k], b = [a[0] + di, a[1] + dj], mid = this.splitAt(...a, ...b);
+      const there = (p, q) => this.hasMember(key(...p), key(...q));
+      if (there(a, b) || (mid && there(a, mid) && there(mid, b))) continue;
+      if (this.addMember(...a, ...b, this.tool, true, true)) built = true; else why = this.why(...a, ...b, this.tool) || 'Over budget';
+    }
+    if (built) {
+      if (!d || !d.hist) { this.history.push(before); if (this.history.length > 120) this.history.shift(); if (d) d.hist = true; }
+      this.audio.place(); this.particles.sparks(i2 * GRID, j2 * GRID, this.zP + 0.2, 6, 0xf4f1de);
+    }
+    return why || (built ? 'built' : 'there');
+  }
+  complain(why) { this.audio.error(); this.say(why); }
+  fingerDraw(p, h, ring) {
+    if (p.justPressed && !p.consumed) {
+      const s = h && this.nearest(h.x, h.y, 0.15);
+      this.drag = s ? { ptr: p, i: s.i, j: s.j, si: s.i, sj: s.j, x: h.x, y: h.y, way: [], hist: false, moved: false } : null;
+      if (!s) { this.complain('Start on one of the white dots'); return; }
+    }
+    const d = this.drag;
+    if (!d || d.ptr !== p) return;
+    if (h) {
+      // follow the finger in small steps, so a fast swipe does not jump over a joint
+      const n = Math.max(1, Math.ceil(Math.hypot(h.x - d.x, h.y - d.y) / (0.12 * GRID))), x0 = d.x, y0 = d.y;
+      for (let k = 1; k <= n; k++) this.fingerPass(d, x0 + (h.x - x0) * k / n, y0 + (h.y - y0) * k / n);
+      d.x = h.x; d.y = h.y;
+    }
+    const e = h && this.nearest(h.x, h.y);
+    if (e && (e.i !== d.si || e.j !== d.sj)) d.moved = true;
+    d.ok = !!e; d.h = e || h;
+    if (ring && e) {
+      ring.visible = true; ring.material.color.set(0xffffff);
+      ring.position.set(e.i * GRID, e.j * GRID, this.zP + 0.25); ring.scale.setScalar(this.touchRing);
+    }
+    if (!p.justReleased && p.pressed) return;
+    this.drag = null;
+    if (!e) return;
+    if (d.moved) {
+      this.sel = null;
+      if (e.i !== d.i || e.j !== d.j) { const r = this.lay(d.i, d.j, e.i, e.j, d); if (r !== 'built' && r !== 'there') this.complain(r); }
+      return;
+    }
+    // a tap
+    const s = this.sel;
+    if (s && s.i === e.i && s.j === e.j) { this.sel = null; this.audio.click(); return; }
+    if (s) {
+      const r = this.lay(s.i, s.j, d.si, d.sj);
+      if (r === 'Over budget') this.complain(r);
+      else { if (r !== 'built' && r !== 'there') this.say('Too far for one member. Starting here instead.', false, 3); this.sel = { i: d.si, j: d.sj }; }
+      return;
+    }
+    const q = e.d > 0.33 ? this.pick(h.x, h.y) : null;
+    if (q && q.member) this.tapInfo = { m: q.member, t: 3 };
+    else { this.sel = { i: d.si, j: d.sj }; this.audio.joint(); }
+  }
+  // The finger is at (x, y): build to the joint there, or take the last piece back.
+  fingerPass(d, x, y) {
+    const i = Math.round(x / GRID), j = Math.round(y / GRID);
+    if ((i === d.i && j === d.j) || Math.hypot(x / GRID - i, y / GRID - j) > (this.tool === 'road' ? 0.4 : 0.28) || !this.valid(i, j)) return;
+    d.moved = true;
+    const last = d.way[d.way.length - 1];
+    if (last && last.i === i && last.j === j) {
+      d.way.pop();
+      if (last.before) {
+        this.load(JSON.parse(last.before), false); this.drag = d; this.audio.remove();
+        if (!d.way.some(w => w.before)) { this.history.pop(); d.hist = false; }
+      }
+      d.i = i; d.j = j;
+      return;
+    }
+    const before = JSON.stringify(this.getDesign()), r = this.lay(d.i, d.j, i, j, d);
+    if (r !== 'built' && r !== 'there') return;
+    d.way.push({ i: d.i, j: d.j, before: r === 'built' ? before : null });
+    d.i = i; d.j = j;
+  }
+  cancelDrag() { this.drag = null; }
   removeJoint(q) {
     if (q.anchor) { this.audio.error(); this.say('Anchors are fixed'); return; }
     this.pushHistory();
@@ -365,6 +464,7 @@ export class Builder {
       if (p.uiPanel) { p.hitDist = p.uiDist; if (this.drag && this.drag.ptr === p && p.justReleased) this.cancelDrag(); continue; }
       const h = this.cast(p);
       p.hitDist = h ? h.t : 30 * K;
+      if (this.touch && this.tool !== 'delete') { this.fingerDraw(p, h, this.hoverRings[ring++]); continue; }
       if (!h) { if (this.drag && this.drag.ptr === p && p.justReleased) this.cancelDrag(); continue; }
       const ok = this.valid(h.i, h.j);
       const del = this.tool === 'delete';
@@ -385,7 +485,7 @@ export class Builder {
           r.position.set(h.i * GRID, h.j * GRID, this.zP + 0.25);
           r.material.color.set(0xffffff);
         }
-        r.scale.setScalar(s * (this.touch ? 1.75 : p.pressed ? 1.25 : 1));      // (large enough to show around a fingertip)
+        r.scale.setScalar(s * (this.touch ? this.touchRing : p.pressed ? 1.25 : 1));      // (large enough to show around a fingertip)
       }
 
       // pointing at the middle of a member (and not drawing): what it is and how it did in the last test
@@ -427,17 +527,17 @@ export class Builder {
           if (ok && (h.i !== d.i || h.j !== d.j)) {
             // (one undo step per drawn member, even when the drag also created its first joint)
             if (this.addMember(d.i, d.j, h.i, h.j, this.tool, false, d.fresh) && p.haptic) p.haptic(0.8, 50);
-            else if (this.touch) this.dropFresh(d);
-          } else if (this.touch) {
-            // a tap: no stray joint, and show what was tapped
-            this.dropFresh(d);
-            const q = this.pick(h.x, h.y);
-            this.tapInfo = q && q.member ? { m: q.member, t: 3 } : null;
           }
         }
       }
     }
     if (this.drag && !this.drag.ptr.active) this.cancelDrag();
+    if (this.sel) {
+      const r = this.hoverRings[2];
+      r.visible = true; r.material.color.set(PAL.terracotta);
+      r.position.set(this.sel.i * GRID, this.sel.j * GRID, this.zP + 0.26);
+      r.scale.setScalar(this.selRing * (1 + 0.14 * Math.sin(this.time * 6)));
+    }
     if (this.tapInfo) {
       this.tapInfo.t -= dt;
       if (this.tapInfo.t <= 0 || this.drag || !this.members.includes(this.tapInfo.m)) this.tapInfo = null; else info = this.tapInfo.m;
@@ -510,7 +610,7 @@ export class Builder {
     // the bottom line of the board alternates between the controls and two building tips
     const tips = [this.baseHint, 'Tip: hold up every deck joint, or the deck snaps there.', this.baseHint, 'Tip: triangles carry the load. Use the lower anchors.',
       this.baseHint, `Three stars: cross for ${money(this.level.stars[1])} or less, with nothing broken.`];
-    const hint = this.hint || tips[Math.floor(this.time / 6) % tips.length];
+    const hint = this.hint || (this.sel ? 'Now tap the next joint. Tap the same one to stop.' : '') || tips[Math.floor(this.time / 6) % tips.length];
     const d = {
       title: this.title || '', big: `${money(left)} left`, hint, low: left < this.level.budget * 0.08,
       warn: !!this.hint && this.hintWarn,
@@ -566,6 +666,6 @@ export class Builder {
   show(on) {
     this.enabled = on;
     this.group.visible = on;
-    if (!on) { this.drag = null; this.ghost.visible = false; this.label.mesh.visible = false; this.firstRing.visible = false; this.firstTag.mesh.visible = false; }
+    if (!on) { this.drag = null; this.sel = null; this.ghost.visible = false; this.label.mesh.visible = false; this.firstRing.visible = false; this.firstTag.mesh.visible = false; }
   }
 }

@@ -68,7 +68,7 @@ Rich uses no extra render passes: it is a few texture lookups inside the shaders
 
 ![Drawing a bridge with a finger and driving across it on a phone](docs/phone.gif)
 
-The phone version is the same game with its own screens: large buttons, one finger to draw, two fingers to zoom, and pedals and steering for your thumbs. It plays in landscape. If the phone is held upright, the game asks you to turn it. If the screen does not turn (rotation lock is on, for example), a button on that page draws the game sideways instead. On Android it goes full screen.
+The phone version is the same game with its own screens: large buttons, a swipe or a few taps to build, two fingers to zoom, and pedals and steering for your thumbs. It plays in landscape. If the phone is held upright, the game asks you to turn it. If the screen does not turn (rotation lock is on, for example), a button on that page draws the game sideways instead. On Android it goes full screen.
 
 If the phone cannot keep up, the picture gets a little softer, one step at a time. A step that does not help is undone. Tablets get the same screens. `?touch=1` forces them on any device and `?touch=0` turns them off.
 
@@ -101,10 +101,11 @@ With one controller, the trigger is the gas and the grip is the brake. On the fi
 
 | Action | Control |
 | --- | --- |
-| Draw a member | Drag from joint to joint |
+| Build many members at once | Swipe along the dots. Move back to take pieces away; one Undo removes the whole swipe |
+| Build one at a time | Tap a joint, then the next one. Tap the same joint to stop |
 | Zoom and move the drawing | Two fingers. **Fit** shows all of it again |
 | Delete | Delete button, then tap a member or a joint |
-| What is this member? | Tap it (with Road or Steel selected) |
+| What is this member? | Tap the middle of it (with Road or Steel selected) |
 | Gas, brake and reverse | Pedals at the bottom right |
 | Steer | Arrows at the bottom left; slide your thumb between them |
 | Look around | Drag on the view |

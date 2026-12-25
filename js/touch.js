@@ -167,7 +167,7 @@ export class TouchUI {
     // A button only counts when the finger also went down on it: otherwise lifting the thumb from the
     // gas pedal would press whatever the result card has just put there.
     let down = null;
-    root.addEventListener('pointerdown', e => { down = e.target.closest('button'); }, true);
+    for (const t of ['pointerdown', 'touchstart']) root.addEventListener(t, e => { down = e.target.closest('button'); }, { capture: true, passive: true });
     root.addEventListener('click', e => {
       const b = e.target.closest('button');
       if (!b || b.disabled || (e.detail && b !== down)) return;
@@ -185,11 +185,17 @@ export class TouchUI {
     const T = input.touchDrive;
     const hold = (el, fn) => {
       let id = null;
-      const end = e => { if (id === null || (e && e.pointerId !== id)) return; id = null; el.classList.remove('on'); fn(null); };
-      el.addEventListener('pointerdown', e => { if (id !== null) return; e.preventDefault(); id = e.pointerId; try { el.setPointerCapture(id); } catch (err) { /* gone already */ } el.classList.add('on'); fn(e); });
-      el.addEventListener('pointermove', e => { if (e.pointerId === id) fn(e); });
-      for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(t, end);
-      return () => end(null);
+      const start = (i, e) => { id = i; el.classList.add('on'); fn(e); };
+      const end = () => { if (id === null) return; id = null; el.classList.remove('on'); fn(null); };
+      const mine = e => [...e.targetTouches].find(t => t.identifier === id);
+      el.addEventListener('touchstart', e => { const t = e.changedTouches[0]; start(t.identifier, t); }, { passive: true });
+      el.addEventListener('touchmove', e => { const t = mine(e); if (t) fn(t); }, { passive: true });
+      for (const t of ['touchend', 'touchcancel']) el.addEventListener(t, e => { if (!mine(e)) end(); });
+      // the same with a mouse or trackpad (tablets)
+      el.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') return; el.setPointerCapture(e.pointerId); start('mouse', e); });
+      el.addEventListener('pointermove', e => { if (id === 'mouse') fn(e); });
+      for (const t of ['pointerup', 'pointercancel']) el.addEventListener(t, () => { if (id === 'mouse') end(); });
+      return end;
     };
     const steer = this.$('.t-steer');
     this.releases = [

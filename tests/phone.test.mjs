@@ -78,10 +78,46 @@ const checkButtons = async (g, where, min) => {
   await g.tapAt(await g.at(3, 2));
   d = await g.design();
   check('phone: a tap on the empty grid leaves nothing behind', d.members.length === 1 && d.joints.length === 0);
+  await g.tapAt(await g.at(3, 2));                  // (tap the chosen joint again: nothing chosen)
   await g.tapAt(await g.at(0.5, 0));
   check('phone: a tap on a member says what it is', /Road.*3\.5 m.*\$630/.test(await g.ev(() => { const l = __game.internals.builder.label; return l.mesh.visible ? l.key : ''; })));
-  // second finger: the drawing in progress is dropped, the view zooms
-  await g.touch('touchStart', [await g.at(4, 1)]); await g.step(0.05);
+  // one swipe lays the whole road; going back takes pieces away; one undo removes the swipe
+  const N = async () => (await g.design()).members.length;
+  await g.drag(await g.at(1, 0.2), await g.at(8, -0.2), 9);
+  const swiped = await N();
+  await g.tap('[data-do=undo]');
+  check('phone: one swipe builds the whole road, and one Undo takes it back', swiped === 8 && (await N()) === 1, `${swiped} members`);
+  await g.touch('touchStart', [await g.at(1, 0)]); await g.step(0.05);
+  for (const x of [2, 3, 4, 3, 2]) { await g.touch('touchMove', [await g.at(x, 0)]); await g.step(0.05); }
+  await g.touch('touchEnd'); await g.step(0.05);
+  check('phone: moving the finger back takes pieces away again', (await N()) === 2);
+  await g.tap('[data-do=undo]');
+  // tap, tap, tap
+  await g.tap('[data-tool=steel]');
+  for (const q of [[0, 0], [1, 1], [2, 0]]) { await g.tapAt(await g.at(...q)); await g.step(0.1); }
+  await g.shot('02b-tapping');
+  check('phone: tapping joint after joint builds between them', (await g.design()).members.map(m => m.join()).join(' ').includes('0,0,1,1,steel 1,1,2,0,steel'));
+  await g.tapAt(await g.at(2, 0)); await g.tap('[data-do=undo]'); await g.tap('[data-do=undo]'); await g.tap('[data-tool=road]');
+  await g.tapAt(await g.at(1, 0)); await g.tapAt(await g.at(8, 0));
+  check('phone: tapping both ends lays the road between them', (await N()) === 8);
+  await g.tapAt(await g.at(8, 0)); await g.tap('[data-do=undo]');
+  check('phone: back to one member', (await N()) === 1);
+  // a browser that loses the end of a touch must not turn the next finger into a zoom
+  await g.ev(() => { window.__drop = e => { if (e.target.tagName === 'CANVAS') e.stopImmediatePropagation(); }; for (const t of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) window.addEventListener(t, window.__drop, true); });
+  await g.drag(await g.at(2, 0), await g.at(2, 1)); await g.drag(await g.at(4, 0), await g.at(5, 0)); await g.drag(await g.at(6, 0), await g.at(7, 0));
+  const lost = [await N(), await g.ev(() => __game.internals.phone.z)];
+  await g.ev(() => { for (const t of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) window.removeEventListener(t, window.__drop, true); });
+  await g.tapAt(await g.at(3, 3)); await g.tapAt(await g.at(3, 3));
+  check('phone: drawing goes on when the browser loses a finger lift', lost[0] === 4 && lost[1] === 1, `${lost[0]} members, zoom ${lost[1]}`);
+  for (let k = 0; k < 3; k++) await g.tap('[data-do=undo]');
+  // a thumb resting on the screen does not stop the other hand from drawing
+  await g.touch('touchStart', [[130, 300, 0]]); await g.step(0.1); await g.page.waitForTimeout(450);
+  const f0 = await g.at(3, 0), f1 = await g.at(4, 0);
+  await g.touch('touchStart', [[130, 300, 0], [...f0, 1]]); await g.step(0.05); await g.touch('touchMove', [[130, 300, 0], [...f1, 1]]); await g.step(0.05); await g.touch('touchEnd'); await g.step(0.1);
+  check('phone: a resting thumb does not block drawing', (await N()) === 2 && (await g.ev(() => __game.internals.phone.z)) === 1);
+  await g.tap('[data-do=undo]');
+  // two fingers put down together: the view zooms
+  await g.touch('touchStart', [[380, 170, 0]]); await g.step(0.02);
   await g.touch('touchStart', [[380, 170, 0], [460, 170, 1]]); await g.step(0.05);
   for (let k = 1; k <= 5; k++) { await g.touch('touchMove', [[380 - 16 * k, 170, 0], [460 + 16 * k, 170, 1]]); await g.step(0.034); }
   const z = await g.ev(() => __game.internals.phone.z);

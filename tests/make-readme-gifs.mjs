@@ -174,9 +174,9 @@ if (!ONLY || ONLY === 'phone') {
   const snap = async (count = 1) => { await p.evaluate(() => { __game.render(); }); const buf = await p.screenshot({ type: 'jpeg', quality: 92 }); for (let k = 0; k < count; k++) fs.writeFileSync(path.join(dir, `f${String(n++).padStart(4, '0')}.jpg`), buf); };
   const tap = async sel => { const q = await mid(sel); await dot(q); await snap(2); await touch('touchStart', q); await touch('touchEnd'); await p.waitForTimeout(60); await dot(null); await ps(0.1); };
   await ps(0.5); await snap(9); await tap('[data-do=start]'); await ps(1.5); await snap(3);
-  const draw = async m => { const a = await at(m[0], m[1]), b = await at(m[2], m[3]); await dot(a); await touch('touchStart', a); await ps(0.05); for (let k = 1; k <= 3; k++) { const q = [a[0] + (b[0] - a[0]) * k / 3, a[1] + (b[1] - a[1]) * k / 3]; await dot(q); await touch('touchMove', q); await ps(0.06); await snap(); } await touch('touchEnd'); await dot(null); await ps(0.12); await snap(); };
-  for (const m of roads) await draw(m);
-  await tap('[data-tool=steel]'); for (const m of steels.slice(0, 3)) await draw(m);
+  const swipe = async (pts, per) => { const a = await at(...pts[0]); await dot(a); await touch('touchStart', a); await ps(0.05); await snap(2); for (let i = 1; i < pts.length; i++) for (let k = 1; k <= per; k++) { const u = pts[i - 1], v = pts[i], q = await at(u[0] + (v[0] - u[0]) * k / per, u[1] + (v[1] - u[1]) * k / per); await dot(q); await touch('touchMove', q); await ps(0.08); await snap(); } await touch('touchEnd'); await dot(null); await ps(0.12); await snap(2); };
+  await swipe([[0, 0], [8, 0]], 14);
+  await tap('[data-tool=steel]'); await swipe([[0, 0], [1, 1], [2, 0], [3, 1], [4, 0], [5, 1], [6, 0], [7, 1], [8, 0]], 2);
   await p.evaluate(() => __game.load('strong')); for (let k = 0; k < 8; k++) { await ps(0.1); await snap(); }
   await tap('[data-do=try]'); for (let k = 0; k < 12; k++) { await ps(0.17); await snap(); }
   for (let k = 0; k < 300 && (await pi()).state !== 'drive'; k++) await ps(0.05);

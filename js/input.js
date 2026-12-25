@@ -39,17 +39,17 @@ export class Input {
       this.mouse.y = -((e.clientY - r.top) / r.height) * 2 + 1;
       this.mouse.inside = true;
     };
-    const finger = e => { if (!this.touch) return false; this.lastPtr = e.pointerType; this.touched = true; return e.pointerType !== 'mouse'; };
-    el.addEventListener('pointermove', e => { if (finger(e)) { this._touchMove(e); return; } setMouse(e); this.mouse.dx += e.movementX || 0; this.mouse.dy += e.movementY || 0; });
+    const finger = e => { if (!this.touch) return false; if (e.pointerType === 'mouse') this.lastPtr = 'mouse'; return e.pointerType !== 'mouse'; };      // (fingers: see enableTouch)
+    el.addEventListener('pointermove', e => { if (finger(e)) return; setMouse(e); this.mouse.dx += e.movementX || 0; this.mouse.dy += e.movementY || 0; });
     el.addEventListener('pointerdown', e => {
-      if (finger(e)) { this._touchDown(e, el); return; }
+      if (finger(e)) return;
       setMouse(e); this._gesture();
       if (e.button === 2) this.mouse.right = true; else this.mouse.down = true;
       try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     });
-    const up = e => { if (finger(e)) { this._touchUp(e, false); return; } if (e.button === 2) this.mouse.right = false; else this.mouse.down = false; };
+    const up = e => { if (finger(e)) return; if (e.button === 2) this.mouse.right = false; else this.mouse.down = false; };
     el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', e => { if (finger(e)) { this._touchUp(e, true); return; } this.mouse.down = false; this.mouse.right = false; });
+    el.addEventListener('pointercancel', e => { if (finger(e)) return; this.mouse.down = false; this.mouse.right = false; });
     el.addEventListener('pointerleave', e => { if (finger(e)) return; this.mouse.inside = false; });
     el.addEventListener('contextmenu', e => e.preventDefault());
     window.addEventListener('keydown', e => {
@@ -91,54 +91,73 @@ export class Input {
   }
 
   // ---- fingers on the scene ----
-  // One finger is the pointer (draw, look around). A second finger cancels it and zooms or moves the drawing.
-  enableTouch(stage) { this.touch = { stage, pts: new Map(), main: null, latch: false, block: false }; }
+  // One finger is the pointer (draw, look around). Two fingers put down together zoom and move the
+  // drawing. The browser's own list of fingers (targetTouches) is read again on every event, so a
+  // finger whose lifting was never reported cannot be mistaken for a second one later.
+  enableTouch(stage) {
+    const T = this.touch = { stage, main: null, mode: '', latch: false, t0: 0, from: null, last: null, span: null };
+    const el = this.renderer.domElement, on = (type, fn) => el.addEventListener(type, e => { if (e.cancelable) e.preventDefault(); this.lastPtr = 'touch'; this.touched = true; fn(e, [...e.targetTouches]); }, { passive: false });
+    on('touchstart', (e, all) => {
+      const f = e.changedTouches[0], now = performance.now();
+      if (all.length < 2 || T.main === null && T.mode !== 'zoom') this._press(f);
+      else if (T.mode === 'draw') {
+        const moved = Math.hypot(T.last.x - T.from.x, T.last.y - T.from.y), still = moved < 12;
+        if (moved < 30 && now - T.t0 < 400) { T.mode = 'zoom'; T.main = null; T.latch = false; T.span = null; this.mouse.down = false; this.mouse.inside = false; }
+        else if (still) this._press(f);          // a thumb was only resting on the screen: the new finger draws
+      }
+      this._gesture();
+    });
+    on('touchmove', (e, all) => {
+      if (T.mode === 'zoom') { if (all.length > 1) this._zoom(all[0], all[1]); return; }
+      const f = all.find(q => q.identifier === T.main);
+      if (!f) return;
+      const q = T.last, r = T.last = this._place(f);
+      this.mouse.dx += r.x - q.x; this.mouse.dy += r.y - q.y;
+    });
+    const lift = cancelled => (e, all) => {
+      T.span = null;
+      if (T.mode === 'draw' && !all.some(q => q.identifier === T.main)) {
+        const f = [...e.changedTouches].find(q => q.identifier === T.main);
+        if (f && !cancelled) this._place(f);
+        T.main = null; T.mode = ''; this.mouse.down = false;
+        if (cancelled) { this.mouse.inside = false; T.latch = false; }
+      }
+      if (!all.length) { T.mode = ''; T.main = null; this.mouse.down = false; }
+      this._gesture();                           // (on a phone, sound may only start when the finger lifts)
+    };
+    on('touchend', lift(false)); on('touchcancel', lift(true));
+  }
   _place(e) {
     const s = this.touch.stage, p = s.local(e.clientX, e.clientY), m = this.mouse;
     m.x = p.x / s.w * 2 - 1; m.y = 1 - p.y / s.h * 2;
     m.inside = true;
     return p;
   }
-  _touchDown(e, el) {
+  _press(f) {
     const T = this.touch, m = this.mouse;
-    this._gesture();
-    try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-    if (!T.block && T.main === null) { T.main = e.pointerId; T.pts.clear(); this._place(e); m.dx = m.dy = 0; m.down = true; T.latch = true; }
-    T.pts.set(e.pointerId, T.stage.local(e.clientX, e.clientY));
-    if (T.pts.size === 2) { T.block = true; T.latch = false; m.down = false; m.inside = false; T.span = null; }
+    T.main = f.identifier; T.mode = 'draw'; T.t0 = performance.now(); T.span = null; this.pinch = null;
+    T.from = T.last = this._place(f);
+    m.dx = m.dy = 0; m.down = true; T.latch = true;
+    this._edge.m = false;                        // always a new press, also when the last lift was never reported
   }
-  _touchMove(e) {
-    const T = this.touch, q = T.pts.get(e.pointerId);
-    if (!q) return;
-    const p = T.stage.local(e.clientX, e.clientY);
-    if (!T.block && e.pointerId === T.main) { this.mouse.dx += p.x - q.x; this.mouse.dy += p.y - q.y; this._place(e); }
-    q.x = p.x; q.y = p.y;
-    if (!T.block || T.pts.size < 2) return;
-    const [a, b] = [...T.pts.values()], c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)) };
+  _zoom(f1, f2) {
+    const T = this.touch, a = T.stage.local(f1.clientX, f1.clientY), b = T.stage.local(f2.clientX, f2.clientY);
+    const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)) };
     if (T.span) {
       const P = this.pinch || (this.pinch = { x: c.x, y: c.y, dx: 0, dy: 0, k: 1 });
       P.dx += c.x - T.span.x; P.dy += c.y - T.span.y; P.k *= c.d / T.span.d; P.x = c.x; P.y = c.y;
     }
     T.span = c;
   }
-  _touchUp(e, cancelled) {
-    const T = this.touch;
-    this._gesture();                                // (on a phone, sound may only start when the finger lifts)
-    if (!T.pts.delete(e.pointerId)) return;
-    T.span = null;
-    if (e.pointerId === T.main && !T.block) { this.mouse.down = false; if (cancelled) { this.mouse.inside = false; T.latch = false; } }
-    if (!T.pts.size) { T.main = null; T.block = false; }
-    else if (T.main === e.pointerId) T.block = true;
-  }
   // (used when the phone is turned upright in the middle of a gesture)
   releaseTouch() {
     if (!this.touch) return;
-    Object.assign(this.touch, { main: null, latch: false, block: false, span: null }); this.touch.pts.clear();
+    Object.assign(this.touch, { main: null, mode: '', latch: false, span: null });
     this.mouse.down = false; this.mouse.inside = false; this.pinch = null;
     this.touchDrive.gas = this.touchDrive.brake = this.touchDrive.steer = 0;
   }
 
-  _gesture() { if (this.anyGesture) this.anyGesture(); }
+  _gesture() { try { if (this.anyGesture) this.anyGesture(); } catch (e) { /* no sound is better than no game */ } }
 
   pulse(c, strength = 0.5, ms = 40) {
     const gp = c.src && c.src.gamepad;
