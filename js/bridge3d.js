@@ -1,6 +1,6 @@
 // Draws the bridge with a handful of instanced meshes. The same view is used for the flat
 // drawing (extrude = 0) and for the 3D bridge (extrude = 1: two trusses + deck between them).
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 import { enrich } from './rich.js';
 import { DECK_W, PAL } from './config.js';
 

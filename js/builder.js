@@ -1,6 +1,6 @@
 // Build mode: draw the truss on a full-scale vertical grid that floats over the river.
 // Joints snap to the grid; members connect joints; every member costs money.
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 import { braceModel, drawBraces } from './bridge3d.js';
 import { GRID, K, MAX_LEN, DECK_W, MAT, PAL, CSS, GRID_MARGIN_X, GRID_MIN_J, GRID_MAX_J, BUCKLE_L, capacity, memberCost } from './config.js';
 import { TextPlane, FONT, money, easeOutBack, clamp, roundRect, stressColor } from './util.js';
@@ -31,6 +31,8 @@ export class Builder {
     this.onChange = null;
     this.results = null;        // last test: { map: member key -> { peak, mode, first }, first }
     this.showStress = true;
+    this.touch = false;         // finger input: act when the finger lifts, larger targets, no hover
+    this.tapInfo = null;        // member that was tapped, shown for a moment
     this.colSteel = new THREE.Color(PAL.steel);
     this.colRoad = new THREE.Color(0x5b5f7d);
     this.colJoint = new THREE.Color(0xffffff);
@@ -298,6 +300,13 @@ export class Builder {
     this.audio.remove();
     this.changed();
   }
+  // Finger input: take back the joint that a cancelled or empty drag created.
+  dropFresh(d) {
+    const k = key(d.i, d.j);
+    if (!d.fresh || this.anchors.has(k) || this.members.some(m => key(m.i1, m.j1) === k || key(m.i2, m.j2) === k)) return;
+    this.joints.delete(k); this.history.pop(); this.changed();
+  }
+  cancelDrag() { const d = this.drag; this.drag = null; if (d && this.touch) this.dropFresh(d); }
   removeJoint(q) {
     if (q.anchor) { this.audio.error(); this.say('Anchors are fixed'); return; }
     this.pushHistory();
@@ -323,9 +332,9 @@ export class Builder {
   pick(x, y) {
     // a joint wins when the pointer is right on it; otherwise the nearest member
     for (const q of this.joints.values()) {
-      if (Math.hypot(x - q.i * GRID, y - q.j * GRID) < 0.42 * K) return q.anchor ? { anchor: q } : { joint: q };
+      if (Math.hypot(x - q.i * GRID, y - q.j * GRID) < (this.touch ? 0.5 : 0.42) * K) return q.anchor ? { anchor: q } : { joint: q };
     }
-    let best = null, bd = 0.55 * K;
+    let best = null, bd = (this.touch ? 0.85 : 0.55) * K;
     for (const m of this.members) {
       const ax = m.i1 * GRID, ay = m.j1 * GRID, bx = m.i2 * GRID, by = m.j2 * GRID;
       const l2 = (bx - ax) ** 2 + (by - ay) ** 2;
@@ -336,7 +345,7 @@ export class Builder {
     if (!best) {
       for (const q of this.joints.values()) {
         const d = Math.hypot(x - q.i * GRID, y - q.j * GRID);
-        if (d < 0.6 * K && !q.anchor) best = { joint: q };
+        if (d < (this.touch ? 0.9 : 0.6) * K && !q.anchor) best = { joint: q };
       }
     }
     return best;
@@ -353,10 +362,10 @@ export class Builder {
     let ring = 0;
     for (const p of pointers) {
       if (!p.active) continue;
-      if (p.uiPanel) { p.hitDist = p.uiDist; if (this.drag && this.drag.ptr === p && p.justReleased) this.drag = null; continue; }
+      if (p.uiPanel) { p.hitDist = p.uiDist; if (this.drag && this.drag.ptr === p && p.justReleased) this.cancelDrag(); continue; }
       const h = this.cast(p);
       p.hitDist = h ? h.t : 30 * K;
-      if (!h) { if (this.drag && this.drag.ptr === p && p.justReleased) this.drag = null; continue; }
+      if (!h) { if (this.drag && this.drag.ptr === p && p.justReleased) this.cancelDrag(); continue; }
       const ok = this.valid(h.i, h.j);
       const del = this.tool === 'delete';
       const target = (del || p.justAlt || p.alt) ? this.pick(h.x, h.y) : null;
@@ -376,15 +385,19 @@ export class Builder {
           r.position.set(h.i * GRID, h.j * GRID, this.zP + 0.25);
           r.material.color.set(0xffffff);
         }
-        r.scale.setScalar(s * (p.pressed ? 1.25 : 1));
+        r.scale.setScalar(s * (this.touch ? 1.75 : p.pressed ? 1.25 : 1));      // (large enough to show around a fingertip)
       }
 
       // pointing at the middle of a member (and not drawing): what it is and how it did in the last test
-      if (!info && !del && !this.drag) { const q = this.pick(h.x, h.y); if (q && q.member) { info = q.member; if (r) r.visible = false; } }
+      if (!info && !del && !this.drag && !this.touch) { const q = this.pick(h.x, h.y); if (q && q.member) { info = q.member; if (r) r.visible = false; } }
 
       if (p.justAlt && target) {
         this.erase(target);
         if (p.haptic) p.haptic(0.6, 40);
+        continue;
+      }
+      if (this.touch && del) {
+        if (p.justReleased && target) this.erase(target);
         continue;
       }
       if (p.justPressed && !p.consumed) {
@@ -414,11 +427,21 @@ export class Builder {
           if (ok && (h.i !== d.i || h.j !== d.j)) {
             // (one undo step per drawn member, even when the drag also created its first joint)
             if (this.addMember(d.i, d.j, h.i, h.j, this.tool, false, d.fresh) && p.haptic) p.haptic(0.8, 50);
+            else if (this.touch) this.dropFresh(d);
+          } else if (this.touch) {
+            // a tap: no stray joint, and show what was tapped
+            this.dropFresh(d);
+            const q = this.pick(h.x, h.y);
+            this.tapInfo = q && q.member ? { m: q.member, t: 3 } : null;
           }
         }
       }
     }
-    if (this.drag && !this.drag.ptr.active) this.drag = null;
+    if (this.drag && !this.drag.ptr.active) this.cancelDrag();
+    if (this.tapInfo) {
+      this.tapInfo.t -= dt;
+      if (this.tapInfo.t <= 0 || this.drag || !this.members.includes(this.tapInfo.m)) this.tapInfo = null; else info = this.tapInfo.m;
+    }
 
     // ghost member + cost label while dragging
     const d = this.drag;
@@ -457,6 +480,7 @@ export class Builder {
     // above the member, or below it near the top of the grid; never in front of the title line
     const top = GRID_MAX_J * GRID - 0.4 * GRID, s = this.labelScale;
     this.label.mesh.scale.setScalar(s);
+    if (this.labelX) x = clamp(x, this.labelX[0], this.labelX[1]);       // (phone: keep it clear of the buttons at the sides)
     this.label.mesh.position.set(x, y > top ? y - 0.7 * K - 0.6 * K * s : y + 0.35 * K + 0.68 * K * s, this.zP + 0.4);
     this.label.mesh.visible = true;
   }
@@ -491,6 +515,7 @@ export class Builder {
       title: this.title || '', big: `${money(left)} left`, hint, low: left < this.level.budget * 0.08,
       warn: !!this.hint && this.hintWarn,
     };
+    this.shownHint = hint; this.shownWarn = d.warn;
     this.board.set(d.title + d.big + d.hint + d.low + d.warn, d);
   }
 

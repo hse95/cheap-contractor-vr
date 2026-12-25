@@ -1,5 +1,5 @@
 // Small helpers: math, RNG, geometry merging, canvas textures, tweens.
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 import { enrich } from './rich.js';
 
 export const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);

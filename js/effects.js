@@ -1,5 +1,5 @@
 // Particles (one instanced mesh), water ripples, screen fade and comfort vignette.
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 import { WATER_Y, PAL } from './config.js';
 import { clamp } from './util.js';
 import { RICH } from './rich.js';

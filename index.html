@@ -3,9 +3,19 @@
 <head>
 <meta charset="utf-8">
 <title>Cheap Contractor VR</title>
-<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-<meta name="description" content="Draw a bridge on a budget, then drive the truck across it yourself. A WebXR game for Meta Quest 3 and desktop browsers.">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="description" content="Draw a bridge on a budget, then drive the truck across it yourself. A free browser game for phones, computers and Meta Quest 3.">
 <meta name="author" content="Dr. Sam Smith">
+<meta name="theme-color" content="#3d405b">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Cheap Contractor: build it cheap, drive it yourself">
+<meta property="og:description" content="Draw a bridge on a budget, then drive the truck across it. A free browser game for phones, computers and Meta Quest 3, created by Dr. Sam Smith.">
+<meta property="og:url" content="https://hse95.github.io/cheap-contractor-vr/">
+<meta property="og:image" content="https://hse95.github.io/cheap-contractor-vr/docs/social.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="627">
+<meta property="og:image:alt" content="A truck crossing a small truss bridge over a canyon river">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%233d405b'/%3E%3Cpath d='M4 21h24M4 21l6-9 6 9 6-9 6 9M10 12h12' stroke='%23f4f1de' stroke-width='2.4' fill='none' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #f1e2cc; color: #2b2d42;
@@ -28,11 +38,14 @@
     font-size: 18px; font-weight: 700; background: #f1e2cc; }
   #overlay.loading #loading { display: flex; }
   #overlay.in-vr #hint, #overlay.in-vr #brand { display: none; }
+  #loading.failed { padding: 0 12%; text-align: center; line-height: 1.4; }
   noscript { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
 </style>
+<link rel="stylesheet" href="./css/touch.css">
 <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
 </head>
 <body>
+<div id="stage">
 <div id="app"></div>
 <div id="overlay" class="loading">
   <div id="brand">Cheap Contractor VR</div>
@@ -45,7 +58,21 @@
   <div id="hint"></div>
   <div id="loading">Loading Cheap Contractor VR…</div>
 </div>
+</div>
 <noscript>This game needs JavaScript and WebGL.</noscript>
+<script>
+  // If the game cannot start (an old browser, or no 3D graphics), say so instead of loading for ever.
+  (function () {
+    var fail = function () {
+      if (window.__game) return;
+      var o = document.getElementById('overlay'), l = document.getElementById('loading');
+      o.className = 'loading'; l.className = 'failed';
+      l.textContent = 'The game could not start in this browser. Please open the link in Safari or Chrome.';
+    };
+    window.addEventListener('error', fail, true);
+    window.addEventListener('unhandledrejection', fail);
+  })();
+</script>
 <script type="module" src="./js/main.js"></script>
 </body>
 </html>

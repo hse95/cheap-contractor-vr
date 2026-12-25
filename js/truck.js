@@ -1,7 +1,7 @@
 // Procedural low-poly truck with a modelled cockpit (dashboard, live gauges, steering wheel,
 // mirrors, windshield frame). Local axes: forward = -Z, up = +Y, right = +X. Origin on the
 // ground, midway between the axles.
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 import { PAL, CSS } from './config.js';
 import { Parts, vcMaterial, TextPlane, FONT, clamp, damp, roundRect } from './util.js';
 import { WHEEL_R } from './physics.js';
@@ -232,6 +232,7 @@ export class Truck {
     dispBack.position.set(0.142, 1.69, zc0 + 0.2).add(new THREE.Vector3(0.014, -0.005, -0.03));
     dispBack.rotation.copy(this.display.mesh.rotation);
     this.body.add(dispBack);
+    this.sideScreen = [this.display.mesh, dispBack];
 
     // ---- mirrors (share one low-res render target) ----
     this.mirrors = [];

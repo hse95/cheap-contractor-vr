@@ -1,5 +1,5 @@
 // Procedural scenery: sky, light, water, cliffs, roads, trees, platform. No asset files.
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 import { PAL, WATER_Y, BED_Y, DECK_W, GRID, K, CSS } from './config.js';
 import { Parts, vcMaterial, rng, vnoise, smoothstep, lerp, canvasTexture, FONT } from './util.js';
 import { START_X } from './physics.js';

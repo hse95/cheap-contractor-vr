@@ -1,6 +1,6 @@
 // Unified input: mouse + keyboard on desktop, XR controllers (XRInputSource + gamepad) in VR.
 // Exposes "pointers" (rays with a pressed state) for UI/building and analog drive controls.
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 import { PAL } from './config.js';
 import { clamp, Parts, vcMaterial } from './util.js';
 
@@ -27,24 +27,30 @@ export class Input {
     this.anyGesture = null;     // callback on first user gesture (audio unlock)
     this.raysVisible = true;
     this._edge = { m: false, r: false };
+    this.touch = null;                                  // set by enableTouch on phones and tablets
+    this.touchDrive = { gas: 0, brake: 0, steer: 0 };   // on-screen pedals and steering
+    this.pinch = null;                                  // two fingers on the scene: { x, y, dx, dy, k } since the last frame
 
     const el = renderer.domElement;
     const setMouse = e => {
+      if (this.touch) { this._place(e); return; }
       const r = el.getBoundingClientRect();
       this.mouse.x = ((e.clientX - r.left) / r.width) * 2 - 1;
       this.mouse.y = -((e.clientY - r.top) / r.height) * 2 + 1;
       this.mouse.inside = true;
     };
-    el.addEventListener('pointermove', e => { setMouse(e); this.mouse.dx += e.movementX || 0; this.mouse.dy += e.movementY || 0; });
+    const finger = e => { if (!this.touch) return false; this.lastPtr = e.pointerType; this.touched = true; return e.pointerType !== 'mouse'; };
+    el.addEventListener('pointermove', e => { if (finger(e)) { this._touchMove(e); return; } setMouse(e); this.mouse.dx += e.movementX || 0; this.mouse.dy += e.movementY || 0; });
     el.addEventListener('pointerdown', e => {
+      if (finger(e)) { this._touchDown(e, el); return; }
       setMouse(e); this._gesture();
       if (e.button === 2) this.mouse.right = true; else this.mouse.down = true;
       try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     });
-    const up = e => { if (e.button === 2) this.mouse.right = false; else this.mouse.down = false; };
+    const up = e => { if (finger(e)) { this._touchUp(e, false); return; } if (e.button === 2) this.mouse.right = false; else this.mouse.down = false; };
     el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', () => { this.mouse.down = false; this.mouse.right = false; });
-    el.addEventListener('pointerleave', () => { this.mouse.inside = false; });
+    el.addEventListener('pointercancel', e => { if (finger(e)) { this._touchUp(e, true); return; } this.mouse.down = false; this.mouse.right = false; });
+    el.addEventListener('pointerleave', e => { if (finger(e)) return; this.mouse.inside = false; });
     el.addEventListener('contextmenu', e => e.preventDefault());
     window.addEventListener('keydown', e => {
       if (e.repeat) return;
@@ -84,6 +90,54 @@ export class Input {
     }
   }
 
+  // ---- fingers on the scene ----
+  // One finger is the pointer (draw, look around). A second finger cancels it and zooms or moves the drawing.
+  enableTouch(stage) { this.touch = { stage, pts: new Map(), main: null, latch: false, block: false }; }
+  _place(e) {
+    const s = this.touch.stage, p = s.local(e.clientX, e.clientY), m = this.mouse;
+    m.x = p.x / s.w * 2 - 1; m.y = 1 - p.y / s.h * 2;
+    m.inside = true;
+    return p;
+  }
+  _touchDown(e, el) {
+    const T = this.touch, m = this.mouse;
+    this._gesture();
+    try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    if (!T.block && T.main === null) { T.main = e.pointerId; T.pts.clear(); this._place(e); m.dx = m.dy = 0; m.down = true; T.latch = true; }
+    T.pts.set(e.pointerId, T.stage.local(e.clientX, e.clientY));
+    if (T.pts.size === 2) { T.block = true; T.latch = false; m.down = false; m.inside = false; T.span = null; }
+  }
+  _touchMove(e) {
+    const T = this.touch, q = T.pts.get(e.pointerId);
+    if (!q) return;
+    const p = T.stage.local(e.clientX, e.clientY);
+    if (!T.block && e.pointerId === T.main) { this.mouse.dx += p.x - q.x; this.mouse.dy += p.y - q.y; this._place(e); }
+    q.x = p.x; q.y = p.y;
+    if (!T.block || T.pts.size < 2) return;
+    const [a, b] = [...T.pts.values()], c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)) };
+    if (T.span) {
+      const P = this.pinch || (this.pinch = { x: c.x, y: c.y, dx: 0, dy: 0, k: 1 });
+      P.dx += c.x - T.span.x; P.dy += c.y - T.span.y; P.k *= c.d / T.span.d; P.x = c.x; P.y = c.y;
+    }
+    T.span = c;
+  }
+  _touchUp(e, cancelled) {
+    const T = this.touch;
+    this._gesture();                                // (on a phone, sound may only start when the finger lifts)
+    if (!T.pts.delete(e.pointerId)) return;
+    T.span = null;
+    if (e.pointerId === T.main && !T.block) { this.mouse.down = false; if (cancelled) { this.mouse.inside = false; T.latch = false; } }
+    if (!T.pts.size) { T.main = null; T.block = false; }
+    else if (T.main === e.pointerId) T.block = true;
+  }
+  // (used when the phone is turned upright in the middle of a gesture)
+  releaseTouch() {
+    if (!this.touch) return;
+    Object.assign(this.touch, { main: null, latch: false, block: false, span: null }); this.touch.pts.clear();
+    this.mouse.down = false; this.mouse.inside = false; this.pinch = null;
+    this.touchDrive.gas = this.touchDrive.brake = this.touchDrive.steer = 0;
+  }
+
   _gesture() { if (this.anyGesture) this.anyGesture(); }
 
   pulse(c, strength = 0.5, ms = 40) {
@@ -94,7 +148,10 @@ export class Input {
       else if (gp.vibrationActuator && gp.vibrationActuator.playEffect) gp.vibrationActuator.playEffect('dual-rumble', { duration: ms, strongMagnitude: strength, weakMagnitude: strength });
     } catch (e) { /* haptics are optional */ }
   }
-  pulseAll(strength, ms) { for (const c of this.xr) this.pulse(c, strength, ms); }
+  pulseAll(strength, ms) {
+    if (this.touch) { if (strength >= 0.5 && this.touched && navigator.vibrate) navigator.vibrate(Math.min(ms, 150)); return; }
+    for (const c of this.xr) this.pulse(c, strength, ms);
+  }
 
   pressed(code) { return this.keyDown.has(code); }
   // true once when an XR button goes down on either controller (4 = A/X, 5 = B/Y, 3 = stick)
@@ -111,13 +168,15 @@ export class Input {
       mp.origin.setFromMatrixPosition(this.camera.matrixWorld);
       mp.dir.set(this.mouse.x, this.mouse.y, 0.5).unproject(this.camera).sub(mp.origin).normalize();
     }
-    mp.justPressed = this.mouse.down && !this._edge.m;
-    mp.justReleased = !this.mouse.down && this._edge.m;
-    mp.pressed = this.mouse.down;
+    const down = this.mouse.down || !!(this.touch && this.touch.latch);      // (a very quick tap still counts for one frame)
+    if (this.touch) this.touch.latch = false;
+    mp.justPressed = down && !this._edge.m;
+    mp.justReleased = !down && this._edge.m;
+    mp.pressed = down;
     mp.justAlt = this.mouse.right && !this._edge.r;
     mp.alt = this.mouse.right;
     mp.consumed = false;
-    this._edge.m = this.mouse.down; this._edge.r = this.mouse.right;
+    this._edge.m = down; this._edge.r = this.mouse.right;
 
     // --- XR controllers ---
     for (const c of this.xr) {
@@ -162,7 +221,10 @@ export class Input {
     }
   }
 
-  endFrame() { this.keyDown.clear(); this.mouse.dx = 0; this.mouse.dy = 0; }
+  endFrame() {
+    this.keyDown.clear(); this.mouse.dx = 0; this.mouse.dy = 0; this.pinch = null;
+    if (this.touch && !this._edge.m && !this.mouse.down && this.touch.main === null && !this.touch.latch && this.lastPtr !== 'mouse') this.mouse.inside = false;     // a lifted finger points at nothing
+  }
 
   // Analog drive controls from whichever device is in use.
   drive() {
@@ -172,6 +234,7 @@ export class Input {
     if (k.has('KeyS') || k.has('ArrowDown') || k.has('Space')) brake = 1;
     if (k.has('KeyA') || k.has('ArrowLeft')) steer -= 1;
     if (k.has('KeyD') || k.has('ArrowRight')) steer += 1;
+    if (this.touch) { const T = this.touchDrive; gas = Math.max(gas, T.gas); brake = Math.max(brake, T.brake); if (T.steer) steer = T.steer; }
     if (this.presenting) {
       let L = null, R = null;
       for (const c of this.xr) { if (!c.src) continue; if (c.hand === 'left') L = c; else if (c.hand === 'right') R = c; }

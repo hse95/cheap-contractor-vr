@@ -338,7 +338,7 @@ const GAP = LEVELS.map(l => l.gap);
   check('desktop: T hides the stress map', await page.evaluate(() => { const b = __game.internals.builder; return !b.showStress && !b.firstRing.visible; }));
   await page.keyboard.press('KeyT'); await step(page, 0.2);
   await page.evaluate(() => { __game.start(2); }); await step(page, 0.6);
-  check('desktop: another level starts without the last level\'s stress map or message', await page.evaluate(() => { const b = __game.internals.builder; return !b.results && !(b.hintT > 0 && /last test/.test(b.hint)); }));
+  check('desktop: another level starts without the last level\'s stress map or message', await page.evaluate(() => { const b = __game.internals.builder; return !b.results && !/last test/.test(b.shownHint); }));
   await page.evaluate(() => { __game.start(0); }); await step(page, 0.6);
   // a long member warns about compression while it is being drawn
   {

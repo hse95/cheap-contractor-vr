@@ -1,4 +1,5 @@
-// Records the animations used in README.md (docs/*.gif) from the real game, headless.
+// Records the animations used in README.md (docs/*.gif) from the real game, headless, and the
+// picture that shows when the link is shared (docs/social.jpg).
 // The game clock is stepped frame by frame, so the result does not depend on machine speed.
 //
 //   npm i -D playwright && npx playwright install chromium      (ffmpeg must be on the PATH)
@@ -18,7 +19,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ccvr-gif-'));
 import { GRID } from '../js/config.js';
 
 const W = 720, H = 405, FPS = 10;
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent(req.url.split('?')[0]);
   if (p.endsWith('/')) p += 'index.html';
@@ -154,6 +155,55 @@ await step(1.2);
   await until(i => i.truckX > gap * 0.95, 1.4);
   await frame(6);
   end('rich');
+}
+
+// ---------- 6. phone: drawing and driving with fingers (the whole page is captured, buttons included) ----------
+if (!ONLY || ONLY === 'phone') {
+  const ctx = await browser.newContext({ viewport: { width: 844, height: 390 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+  const p = await ctx.newPage(), cdp = await ctx.newCDPSession(p);
+  await p.goto('http://localhost:8793/?manual=1&touch=1');
+  await p.waitForFunction(() => window.__game && window.__game.state === 'title');
+  // a white disc shows where the finger is
+  await p.evaluate(() => { const d = document.createElement('div'); d.id = 'dot'; d.style.cssText = 'position:fixed;width:46px;height:46px;margin:-23px;border-radius:50%;background:rgba(255,255,255,.45);border:2px solid #fff;box-sizing:border-box;pointer-events:none;display:none;z-index:9'; document.body.appendChild(d); });
+  const dot = q => p.evaluate(q => { const d = document.getElementById('dot').style; d.display = q ? 'block' : 'none'; if (q) { d.left = q[0] + 'px'; d.top = q[1] + 'px'; } }, q);
+  const ps = s => p.evaluate(s => __game.step(s), s), pi = () => p.evaluate(() => __game.info);
+  const touch = (type, q) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: q ? [{ x: q[0], y: q[1] }] : [] });
+  const at = (i, j) => p.evaluate(([x, y]) => { const I = __game.internals, v = new I.camera.position.constructor(x, y, 2.3).project(I.camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; }, [i * GRID, j * GRID]);
+  const mid = async sel => { const r = await p.locator(sel).boundingBox(); return [r.x + r.width / 2, r.y + r.height / 2]; };
+  begin('phone'); cur = 'phone';
+  const snap = async (count = 1) => { await p.evaluate(() => { __game.render(); }); const buf = await p.screenshot({ type: 'jpeg', quality: 92 }); for (let k = 0; k < count; k++) fs.writeFileSync(path.join(dir, `f${String(n++).padStart(4, '0')}.jpg`), buf); };
+  const tap = async sel => { const q = await mid(sel); await dot(q); await snap(2); await touch('touchStart', q); await touch('touchEnd'); await p.waitForTimeout(60); await dot(null); await ps(0.1); };
+  await ps(0.5); await snap(9); await tap('[data-do=start]'); await ps(1.5); await snap(3);
+  const draw = async m => { const a = await at(m[0], m[1]), b = await at(m[2], m[3]); await dot(a); await touch('touchStart', a); await ps(0.05); for (let k = 1; k <= 3; k++) { const q = [a[0] + (b[0] - a[0]) * k / 3, a[1] + (b[1] - a[1]) * k / 3]; await dot(q); await touch('touchMove', q); await ps(0.06); await snap(); } await touch('touchEnd'); await dot(null); await ps(0.12); await snap(); };
+  for (const m of roads) await draw(m);
+  await tap('[data-tool=steel]'); for (const m of steels.slice(0, 3)) await draw(m);
+  await p.evaluate(() => __game.load('strong')); for (let k = 0; k < 8; k++) { await ps(0.1); await snap(); }
+  await tap('[data-do=try]'); for (let k = 0; k < 12; k++) { await ps(0.17); await snap(); }
+  for (let k = 0; k < 300 && (await pi()).state !== 'drive'; k++) await ps(0.05);
+  await ps(0.3); await snap(3); const gas = await mid('.t-gas'); await dot(gas); await touch('touchStart', gas);
+  for (let k = 0; k < 90 && !(await pi()).finished; k++) { await ps(0.18); await snap(); }
+  await touch('touchEnd'); await dot(null); for (let k = 0; k < 16; k++) { await ps(0.2); if (k > 6) await snap(); } await p.waitForTimeout(400); await snap(14);
+  end('phone');
+  await ctx.close();
+}
+
+// ---------- 7. the picture for shared links (LinkedIn and others show it at 1200 x 627) ----------
+if (!ONLY || ONLY === 'social') {
+  const p = await browser.newPage({ viewport: { width: 1200, height: 627 } });
+  await p.goto('http://localhost:8793/?manual=1&gfx=rich&touch=0');
+  await p.waitForFunction(() => window.__game && window.__game.state === 'title');
+  await p.evaluate(() => { __game.start(0); __game.step(1); __game.load('strong'); __game.step(1); __game.autopilot(true); __game.tryIt(); for (let k = 0; k < 300 && __game.state !== 'drive'; k++) __game.step(0.05); __game.setCam('cinematic'); for (let k = 0; k < 300 && __game.info.truckX < 17; k++) __game.step(0.05); });
+  await p.evaluate(() => {
+    const c = __game.internals.camera; c.position.set(8, 3.6, 17.5); c.lookAt(9.5, 0.9, 0); c.fov = 56; c.updateProjectionMatrix(); c.updateMatrixWorld(true);
+    document.getElementById('overlay').style.display = 'none';
+    const d = document.createElement('div');
+    d.style.cssText = 'position:fixed;left:0;right:0;bottom:0;padding:26px 44px 30px;background:rgba(43,45,66,.93);color:#f4f1de;display:flex;align-items:center;justify-content:space-between;font-family:system-ui,sans-serif';
+    d.innerHTML = '<div><div style="font-size:60px;font-weight:800;line-height:1">CHEAP CONTRACTOR</div><div style="font-size:28px;font-weight:600;color:#f2cc8f;margin-top:10px">Draw a bridge on a budget. Then drive across it.</div></div><div style="text-align:right"><div style="font-size:30px;font-weight:800;background:#e07a5f;border-radius:16px;padding:16px 26px;white-space:nowrap">Play in your browser</div><div style="font-size:19px;font-weight:500;color:#c3c5d3;margin-top:12px">Created by Dr. Sam Smith</div></div>';
+    document.body.appendChild(d); __game.internals.renderer.render(__game.internals.scene, c);
+  });
+  await p.waitForTimeout(300);
+  await p.screenshot({ path: path.join(DOCS, 'social.jpg'), type: 'jpeg', quality: 88 });
+  console.log('social.jpg', (fs.statSync(path.join(DOCS, 'social.jpg')).size / 1e3).toFixed(0), 'kB');
 }
 
 await browser.close();

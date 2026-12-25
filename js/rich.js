@@ -6,7 +6,7 @@
 // Everything is computed inside the shaders that already draw the scene (no extra passes, no
 // extra render targets), so it costs a few texture lookups per pixel. Classic mode sets uRich to
 // 0 and the shaders return exactly what they returned before.
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 import { PAL, WATER_Y } from './config.js';
 
 export const RICH = {

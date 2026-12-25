@@ -1,7 +1,7 @@
 // Cheap Contractor VR - game flow: title -> build -> drive -> result.
-// Runs in WebXR (Quest 3 browser) and on desktop with mouse + keyboard.
-import * as THREE from 'three';
-import { LEVELS, PAL, CSS, GRID, K, GRID_MAX_J, DECK_W, WATER_Y, MAT, FAIL_LINES, WIN_LINES, VERSION, starsFor } from './config.js';
+// Runs in WebXR (Quest 3 browser), on desktop with mouse + keyboard, and on phones (see touch.js).
+import * as THREE from '../vendor/three.module.min.js';
+import { LEVELS, PAL, CSS, GRID, K, GRID_MIN_J, GRID_MAX_J, DECK_W, WATER_Y, MAT, FAIL_LINES, WIN_LINES, VERSION, starsFor } from './config.js';
 import { TrussSim, START_X } from './physics.js';
 import { World } from './world.js';
 import { BridgeView, braceModel, drawBraces, braceGrow, braceFresh, BRACE_T } from './bridge3d.js';
@@ -11,18 +11,20 @@ import { Input } from './input.js';
 import { UI, Panel, Button, text, star, wrapText, ICONS } from './ui.js';
 import { AudioSys } from './audio.js';
 import { Particles, Ripples, ScreenFx } from './effects.js';
-import { Tweens, TextPlane, FONT, clamp, damp, money, stressColor, easeInOut, roundRect, canvasTexture } from './util.js';
+import { Tweens, TextPlane, FONT, clamp, lerp, damp, money, stressColor, easeInOut, roundRect, canvasTexture } from './util.js';
 import { strongDesign, weakDesign } from './designs.js';
 import { runSelfTest } from './testhook.js';
 import { explainFailure, modeName, testResults } from './explain.js';
 import { Recorder, Player, openness } from './replay.js';
 import { AutoQuality } from './quality.js';
+import { Stage, TouchUI, detectTouch } from './touch.js';
 
 const params = new URLSearchParams(location.search);
 const TEST = params.has('test');
 const MANUAL = params.has('manual') || TEST;      // tests step the game themselves
 const isQuest = /OculusBrowser|Quest|Pico/i.test(navigator.userAgent);
-const lowPower = isQuest || /Android|iPhone|iPad/i.test(navigator.userAgent);
+const TOUCH = detectTouch(isQuest);               // phone or tablet: touch controls, landscape, its own screens
+const lowPower = isQuest || TOUCH || /Android|iPhone|iPad/i.test(navigator.userAgent);
 const SHADOWS = params.has('shadows') ? params.get('shadows') !== '0' : !lowPower;   // ?shadows=1 forces them on a headset
 const MIRRORS = params.get('mirrors') !== '0';
 
@@ -33,9 +35,12 @@ const store = {
 };
 
 // ---------- renderer, scene, camera ----------
+if (TOUCH) document.documentElement.classList.add('touch');
+const stage = new Stage(document.getElementById('stage'), TOUCH);
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: MANUAL });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
+const PIXELS = Math.min(window.devicePixelRatio || 1, 2);
+renderer.setPixelRatio(PIXELS);
+renderer.setSize(stage.w, stage.h);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
 if (renderer.xr.setFoveation) renderer.xr.setFoveation(1);
@@ -43,7 +48,7 @@ if (SHADOWS) { renderer.shadowMap.enabled = true; renderer.shadowMap.type = THRE
 document.getElementById('app').appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.08, 2600);
+const camera = new THREE.PerspectiveCamera(68, stage.w / stage.h, 0.08, 2600);
 const rig = new THREE.Group();
 rig.add(camera);
 scene.add(rig);
@@ -51,6 +56,7 @@ camera.position.set(0, 1.6, 0);
 
 const audio = new AudioSys();
 const input = new Input(renderer, camera, rig);
+if (TOUCH) input.enableTouch(stage);
 const world = new World(scene, { shadows: SHADOWS });
 const view = new BridgeView(scene, SHADOWS);
 const particles = new Particles(scene);
@@ -83,6 +89,7 @@ const game = {
   shown: null, replay: null, rate: 1, drives: 0,      // shown: stand-in simulation while a replay plays
 };
 const rec = new Recorder();
+let touch = null;                                     // the phone screens (set at the end, phones only)
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
 const _q1 = new THREE.Quaternion(), _e1 = new THREE.Euler(), _c1 = new THREE.Color(), _m4 = new THREE.Matrix4();
 const Y = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0);
@@ -117,11 +124,13 @@ const player = {
 const cam = {
   blendT: 1, blendDur: 1, blendLift: 0, blendIn: false, blendRef: new THREE.Vector3(), fromPos: new THREE.Vector3(), fromQuat: new THREE.Quaternion(),
   pos: new THREE.Vector3(), quat: new THREE.Quaternion(), seat: new THREE.Vector3(), seatInit: false,
+  fov: 68, fromFov: 68, shift: 0,
   chase: new THREE.Vector3(), chaseLook: new THREE.Vector3(), chaseInit: false, lookYaw: 0, lookPitch: 0,
 };
 // lift: rise over the cab on the way (it has no roof), so the camera never passes through the truck
 function startBlend(dur, lift = 0, entering = false) {
   camera.getWorldPosition(cam.fromPos); camera.getWorldQuaternion(cam.fromQuat);
+  cam.fromFov = camera.fov;
   cam.blendT = 0; cam.blendDur = dur; cam.blendLift = lift; cam.blendIn = entering;
   if (game.truck) cam.blendRef.copy(game.truck.group.position);
 }
@@ -227,8 +236,15 @@ function toggleGraphics() {
   if (want && quality.tier) { quality.tier = 0; quality.on = false; world.setLite(false); }   // the player asked for it: no more automatic steps
   store.set(gfxKey(), want); applyGraphics();
 }
-// Automatic quality on a headset (see quality.js). Returns the new frame-rate target, if it changed.
+// Automatic quality on a headset or a phone (see quality.js). Returns the new frame-rate target, if it changed.
 const quality = new AutoQuality(tier => {
+  if (TOUCH) {
+    // phone: a slightly softer picture, then softer and lighter, then still mirrors, then Classic
+    renderer.setPixelRatio(Math.min(PIXELS, [2, 1.5, 1.25, 1, 1][tier])); renderer.setSize(stage.w, stage.h);
+    world.setLite(tier >= 2);
+    if (settings.rich || tier === 4) applyGraphics();
+    return 60;
+  }
   if (tier === 1) {
     const s = renderer.xr.getSession(), rates = s && s.supportedFrameRates ? Array.from(s.supportedFrameRates) : [];
     if (s && s.updateTargetFrameRate && rates.includes(72)) s.updateTargetFrameRate(72).catch(() => {});
@@ -237,7 +253,7 @@ const quality = new AutoQuality(tier => {
   if (tier === 2) world.setLite(true);
   if (tier === 4) applyGraphics();
   refreshTitle();
-});
+}, TOUCH);
 
 function toggleMusic() {
   settings.music = !settings.music; store.set('music', settings.music);
@@ -410,6 +426,8 @@ function showResult(success) {
   }
   defs.push(['Replay', CSS.sage, CSS.navyDark, () => startReplay()], ['Menu', CSS.navy, CSS.cream, () => gotoTitle()]);
   resultPanel.redraw(resultData);
+  resultData.id = game.time;
+  resultData.acts = defs.map(([label, , , fn]) => [label, fn, label === 'Replay' && !canReplay]);
   defs.forEach(([label, bg, fg, fn], i) => { resBtns[i].set({ label, bg, fg, disabled: label === 'Replay' && !canReplay }); resBtns[i].onClick = fn; });
   placeResultPanel(true);
   resultPanel.show();
@@ -445,6 +463,7 @@ function setLevel(i) {
   if (game.truck) { scene.remove(game.truck.group); game.truck.dispose(); }
   game.truck = new Truck(game.level.truck, mirrorRT ? mirrorRT.texture : null);
   scene.add(game.truck.group);
+  if (TOUCH) for (const m of game.truck.sideScreen) m.visible = false;      // (the pedals sit there; the phone shows the stress at the top)
   game.truckShadow = null;
   if (!SHADOWS) {
     // No shadow maps on a headset: a soft dark patch under the truck keeps it on the ground.
@@ -511,12 +530,13 @@ function startBuild(i) {
   builder.show(true);
   builder.baseHint = presenting()
     ? 'Trigger: drag from a joint to a grid point.  Grip: delete.  B / Y: undo.'
-    : 'Drag from a joint to a grid point.  Right-click deletes.';
+    : TOUCH ? 'Drag from joint to joint to draw. Pinch to zoom.' : 'Drag from a joint to a grid point.  Right-click deletes.';
+  phone.z = 1; phone.x = phone.y = 0;
   toolbar.show(); setTool(builder.tool === 'delete' ? 'road' : builder.tool); refreshToolbar();
   tweens.add(0.5, k => { game.extrude = Math.min(game.extrude, 1 - k); });
   setView('platform', 1.3);
   setHint('build');
-  builder.hintT = 0;                       // (a message from the previous level must not linger)
+  builder.say('', false, 0);               // (a message from the previous level must not linger)
   if (builder.results && builder.showStress) builder.say(builder.results.first ? 'Colours show the last test. The marked member broke first.' : 'Colours show the last test: green is easy, red is close to breaking.', false, 7);
 }
 
@@ -534,7 +554,7 @@ const stageBoard = new TextPlane(14, 2.5, (ctx, W, H, d) => {
 }, 110);
 stageBoard.mesh.renderOrder = 9; stageBoard.mesh.visible = false;
 scene.add(stageBoard.mesh);
-function stageCaption(stage) {
+function stageCaption(stage) {      // (stage: 0 to 3, not the screen)
   const m = game.brace || builder.braceCache().model;
   const of = m.overhead ? 4 : 2;            // a bridge with nothing above the road has no overhead stages
   const S = [
@@ -544,6 +564,7 @@ function stageCaption(stage) {
     ['Portal and sway bracing', 'Knee braces under the top struts keep the trusses upright.'],
   ];
   const [title, sub] = S[stage];
+  game.caption = [`FROM 2D TO 3D  ${stage + 1} / ${of}`, title];
   if (stage === 0) {
     // seen from the platform: above the drawing
     const g = game.level.gap, s = clamp(g / 15, 2.2, 4.2);
@@ -559,7 +580,7 @@ function stageCaption(stage) {
   stageBoard.set(stage + title + sub + of, { head: `FROM 2D TO 3D   ${stage + 1} / ${of}`, title, sub });
   if (game.truck) {
     const short = [['Two trusses', 'with the road between them'], ['Floor beams', 'and bracing under the deck'], ['Top struts', 'and top lateral bracing'], ['Knee braces', 'portal and sway bracing']][stage];
-    game.truck.setDisplay({ title: `FROM 2D TO 3D  ·  ${stage + 1} / ${of}`, line1: short[0], line2: short[1], hint: stage ? 'Press the gas to skip' : '' });
+    game.truck.setDisplay({ title: `FROM 2D TO 3D  ·  ${stage + 1} / ${of}`, line1: short[0], line2: short[1], hint: stage && !TOUCH ? 'Press the gas to skip' : '' });
   }
   stageBoard.mesh.visible = true;
   game.braceStage = stage;
@@ -676,6 +697,7 @@ function startReplay() {
   game.shown = p.sim; game.rate = rate(from);
   const w = p.sim.w;
   game.replay.x = f && !game.success ? (f.x + w[2]) / 2 : (w[0] + w[2]) / 2; game.replay.y = 0;
+  game.skipReplay = false;
   game.state = 'replay'; game.stateT = 0; game.panelShown = false; resultPanel.hide();
   hud.cam.style.display = 'none';
   hud.hint.textContent = game.success ? 'Replay\nClick or Enter: skip' : 'Replay in slow motion\nClick or Enter: skip';
@@ -694,7 +716,7 @@ function startReplay() {
 function updateReplay(dt) {
   const R = game.replay, p = R.p, s = p.sim;
   R.T += dt;
-  const skip = game.stateT > 0.5 && (input.pressed('Enter') || input.pressed('Escape') || input.pressed('Space') || input.pointers.some(q => q.active && q.justPressed && !q.uiPanel));
+  const skip = game.stateT > 0.5 && (game.skipReplay || input.pressed('Enter') || input.pressed('Escape') || input.pressed('Space') || input.pointers.some(q => q.active && q.justPressed && !q.uiPanel));
   if (R.started && R.T > (presenting() ? 0.4 : 0.5) && !p.done) {
     game.rate = damp(game.rate, R.rate(p.t), 9, dt);
     p.advance(dt * game.rate, (ev, z) => {
@@ -905,7 +927,7 @@ function updateDrive(dt) {
       title: `LEVEL ${game.levelIndex + 1}  ·  ${L.name}`,
       line1: sim.brokenCount ? 'BRIDGE DAMAGED' : `Max stress ${Math.min(99, Math.round(sim.maxRatio * 100))}%`,
       line2: `Load ${(L.truck.mass / 1000).toFixed(1)} t  ·  Bridge ${money(builder.cost)}`,
-      hint: presenting() ? 'Hold B / Y: back to drawing' : (game.autopilot ? 'Autopilot on (P)' : 'R: rebuild   C: camera'),
+      hint: TOUCH ? '' : presenting() ? 'Hold B / Y: back to drawing' : (game.autopilot ? 'Autopilot on (P)' : 'R: rebuild   C: camera'),
       warn: sim.brokenCount > 0,
     });
   }
@@ -997,6 +1019,8 @@ function desktopCamera(dt) {
   if (st === 'title') {
     P.set(p.x + Math.sin(t * 0.11) * 0.3, 1.7, p.z - 0.45);
     Q.setFromEuler(_e1.set(-0.015, Math.sin(t * 0.11) * 0.01, 0, 'YXZ'));
+  } else if (game.view === 'platform' && TOUCH) {
+    phoneBuildPose(P, Q);
   } else if (game.view === 'platform') {
     P.set(p.x, 1.6, p.z);
     Q.setFromEuler(_e1.set(-0.15, 0, 0, 'YXZ'));
@@ -1026,19 +1050,21 @@ function desktopCamera(dt) {
       smoothSeat(dt);
       P.copy(cam.seat);
       cam.pitch = damp(cam.pitch || 0, game.truck.group.rotation.x, 35, dt);
-      Q.setFromEuler(_e1.set(cam.pitch - 0.19 + cam.lookPitch, truckYaw() + cam.lookYaw, 0, 'YXZ'));
+      Q.setFromEuler(_e1.set(cam.pitch - (TOUCH ? 0.245 : 0.19) + cam.lookPitch, truckYaw() + cam.lookYaw, 0, 'YXZ'));
     }
   }
   // free look while driving: drag with the mouse, eases back on release
   if ((st === 'drive' || st === 'result') && input.mouse.down && !input.mousePtr.uiPanel) {
-    cam.lookYaw = clamp(cam.lookYaw - input.mouse.dx * 0.004, -2.4, 2.4);
-    cam.lookPitch = clamp(cam.lookPitch - input.mouse.dy * 0.004, -0.9, 0.7);
+    const turn = TOUCH ? 0.007 : 0.004;
+    cam.lookYaw = clamp(cam.lookYaw - input.mouse.dx * turn, -2.4, 2.4);
+    cam.lookPitch = clamp(cam.lookPitch - input.mouse.dy * turn, -0.9, 0.7);
   } else { cam.lookYaw = damp(cam.lookYaw, 0, 3.5, dt); cam.lookPitch = damp(cam.lookPitch, 0, 3.5, dt); }
 
   rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0);
+  let kf = 1;
   if (cam.blendT < 1) {
     cam.blendT = Math.min(1, cam.blendT + dt / cam.blendDur);
-    const k = easeInOut(cam.blendT);
+    const k = kf = easeInOut(cam.blendT);
     // leaving or entering the cab while it moves: the starting point travels along with the truck
     _v1.copy(cam.fromPos);
     if (cam.blendLift && game.sim && !game.shown) _v1.add(game.truck.group.position).sub(cam.blendRef);
@@ -1046,6 +1072,74 @@ function desktopCamera(dt) {
     camera.position.y += cam.blendLift * Math.sin(Math.PI * Math.min(1, (cam.blendIn ? 1 - k : k) * 1.15));      // (highest near the cab)
     camera.quaternion.slerpQuaternions(cam.fromQuat, Q, k);
   } else { camera.position.copy(P); camera.quaternion.copy(Q); }
+  if (TOUCH) phoneLens(kf, dt);
+}
+
+// ---------- phone camera ----------
+// The drawing faces the player squarely and fills the space between the buttons. Two fingers zoom and move it.
+const phone = { z: 1, x: 0, y: 0, fov: 50, s: 1 };
+function phoneBuildPose(P, Q) {
+  const L = game.level, r = touch.region, W = stage.w, H = stage.h;
+  const x0 = -0.7 * GRID, x1 = L.gap + 0.7 * GRID, y0 = (GRID_MIN_J - 0.35) * GRID, y1 = (GRID_MAX_J + 0.4) * GRID;
+  const s0 = Math.min(r.w / (x1 - x0), r.h / (y1 - y0));             // pixels per metre with everything in view
+  const d0 = world.platform.z - 2.2 - DECK_W / 2;                    // distance from the drawing
+  const rx = r.x + r.w / 2, ry = r.y + r.h / 2, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const q = input.pinch;
+  if (q && game.state === 'build') {
+    // keep the point under the fingers where it is
+    const s = s0 * phone.z, wx = phone.x + (q.x - q.dx - rx) / s, wy = phone.y - (q.y - q.dy - ry) / s;
+    phone.z = clamp(phone.z * q.k, 1, 3.2);
+    const s2 = s0 * phone.z;
+    phone.x = wx - (q.x - rx) / s2; phone.y = wy + (q.y - ry) / s2;
+  }
+  const s = phone.s = s0 * phone.z, open = clamp((phone.z - 1) * 4, 0, 1);
+  const mx = Math.max(0, (L.gap + 4.8 * GRID - r.w / s) / 2) * open, my = Math.max(0, ((GRID_MAX_J - GRID_MIN_J + 1.2) * GRID - r.h / s) / 2) * open;
+  phone.x = clamp(phone.x, -mx, mx); phone.y = clamp(phone.y, -my, my);
+  phone.fov = THREE.MathUtils.radToDeg(2 * Math.atan(H / 2 / (s0 * d0)));
+  P.set(cx + phone.x - (rx - W / 2) / s, cy + phone.y + (ry - H / 2) / s, DECK_W / 2 + d0 / phone.z);
+  Q.identity();
+  // labels on the drawing: a fixed size on the screen, clear of the buttons
+  const K1 = builder.labelScale = 21 / s, half = 2.8 * K * K1;
+  builder.labelX = [cx + phone.x - r.w / 2 / s + half, cx + phone.x + r.w / 2 / s - half];
+  if (game.state === 'launch') {
+    // step to the side while the flat drawing becomes a 3D bridge
+    const k = easeInOut(clamp(game.stateT / 1.3, 0, 1));
+    P.x -= 13 * k; P.y += 6 * k;
+    _v1.set(cx, 0, 0); Q.slerp(_q1.setFromRotationMatrix(_m4.lookAt(P, _v1, Y)), k);
+  }
+}
+// Field of view per scene, and a sideways shift that keeps the truck clear of the result card.
+function phoneLens(k, dt) {
+  const wide = (deg, lo, hi) => clamp(THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(deg * Math.PI / 360) / camera.aspect)), lo, hi);
+  const want = game.state !== 'title' && game.view === 'platform' ? phone.fov : game.view === 'cockpit' && game.camMode === 'cockpit' ? wide(104, 58, 70) : wide(92, 48, 66);
+  cam.fov = lerp(cam.fromFov, want, k);
+  cam.shift = damp(cam.shift, game.panelShown && game.state !== 'replay' ? 0.2 : 0, 5, dt);
+  if (Math.abs(camera.fov - cam.fov) < 1e-3 && Math.abs(cam.shift - (cam.shown || 0)) < 1e-4) return;
+  camera.fov = cam.fov; cam.shown = cam.shift;
+  if (cam.shift > 0.002) camera.setViewOffset(stage.w, stage.h, cam.shift * stage.w, 0, stage.w, stage.h);
+  else { camera.clearViewOffset(); camera.updateProjectionMatrix(); }
+}
+// What the phone screens show, once per frame.
+const _tip = { x: 0, y: 0, a: 0 };
+function syncTouch() {
+  const st = game.state, sim = game.sim;
+  const mode = st === 'title' || st === 'boot' ? 'title' : st === 'build' ? 'build' : st === 'launch' ? 'launch' : st === 'replay' ? 'replay' : game.panelShown ? 'result' : st === 'drive' ? 'drive' : 'watch';
+  let finger = null;
+  const empty = !builder.members.length;
+  if (mode === 'build' && empty && cam.blendT >= 1) {
+    // the first move: from the left anchor to the next grid point
+    const t = game.time % 2.8, k = easeInOut(clamp((t - 0.5) / 1.2, 0, 1));
+    _v1.set(k * GRID, 0, DECK_W / 2).project(camera);
+    _tip.x = (_v1.x + 1) / 2 * stage.w; _tip.y = (1 - _v1.y) / 2 * stage.h; _tip.a = clamp(t * 4, 0, 1) * clamp((2.6 - t) * 4, 0, 1);
+    finger = _tip;
+  }
+  touch.sync({
+    mode, level: game.levelIndex, best, music: settings.music, gfx: settings.rich ? 'Rich' : 'Classic',
+    cost: builder.cost, tool: builder.tool, tip: builder.shownHint || '', warn: !!builder.shownWarn, empty, drawing: !!builder.drag, finger,
+    hasStress: !!builder.results, stressOn: builder.showStress, zoomed: phone.z > 1.04,
+    capHead: game.caption ? game.caption[0] : '', capText: game.caption ? game.caption[1] : '', canSkip: game.braceRun && game.braceT > 0.3,
+    stress: sim ? sim.maxRatioNow : 0, broken: !!(sim && sim.brokenCount), coach: !!game.boardUntilMoving, result: resultData,
+  });
 }
 
 function smoothSeat(dt) {
@@ -1072,7 +1166,7 @@ function xrCamera(dt) {
 function renderMirror(force) {
   if (!mirrorRT || !game.truck) return;
   const inCab = game.view === 'cockpit' && (presenting() || game.camMode === 'cockpit') && (game.state === 'drive' || game.state === 'result' || game.state === 'sunk' || game.state === 'launch');
-  if (!inCab || (!force && (game.frame & (quality.tier >= 2 ? 3 : 1)))) return;
+  if (!inCab || (!force && (game.frame & (quality.tier >= 2 || TOUCH ? 3 : 1)))) return;
   if (quality.tier >= 3) { if (!force && game.mirrorFrozen) return; game.mirrorFrozen = true; }      // one still picture instead of live mirrors
   const t = game.truck;
   const prevRT = renderer.getRenderTarget(), xrOn = renderer.xr.enabled, fv = fx.fade.visible, vv = fx.vig.visible, lv = fx.flash.visible;
@@ -1176,6 +1270,7 @@ function update(dt) {
   particles.update(dt * game.rate, _v1); ripples.update(dt * game.rate); fx.update(dt);     // (rate < 1 in a slow-motion replay)
   input.drawRays();
   input.endFrame();
+  if (TOUCH) syncTouch();
 }
 
 function toggleCam() {
@@ -1194,18 +1289,32 @@ function render(force) {
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const raw = clock.getDelta(), dt = Math.min(raw, 1 / 30);
+  if (stage.paused) return;                           // waiting for the phone to be turned
+  if (TOUCH && !MANUAL) quality.sample(raw * 1000, ['build', 'launch', 'drive'].includes(game.state));
   if (presenting() && !MANUAL) quality.sample(raw * 1000, game.xrPlaced && ['title', 'build', 'launch', 'drive'].includes(game.state));
   if (MANUAL && !presenting() && !api.live) return;
   update(dt);
   render();
 });
 
-window.addEventListener('resize', () => {
+function layout() {
   if (presenting()) return;
-  camera.aspect = window.innerWidth / window.innerHeight;
+  const moved = stage.measure();
+  if (TOUCH) { if (moved) { input.releaseTouch(); quality.clear(); } touch.layout(); if (!moved) return; }
+  camera.aspect = stage.w / stage.h;
+  camera.clearViewOffset(); cam.shown = 0;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-});
+  renderer.setSize(stage.w, stage.h);
+}
+window.addEventListener('resize', layout);
+if (TOUCH) {
+  // phones report their new size late after being turned, and again when the address bar slides away
+  const later = () => { layout(); for (const ms of [80, 300, 700, 1300]) setTimeout(layout, ms); };
+  window.addEventListener('orientationchange', later);
+  document.addEventListener('fullscreenchange', later);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', layout);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) input.releaseTouch(); });
+}
 
 // ---------- WebXR session ----------
 async function enterVR() {
@@ -1243,8 +1352,9 @@ renderer.xr.addEventListener('sessionstart', () => {
 renderer.xr.addEventListener('sessionend', () => {
   hud.overlay.classList.remove('in-vr');
   hud.vr.textContent = 'Enter VR';
-  camera.fov = 68; camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  stage.measure();
+  camera.fov = 68; camera.aspect = stage.w / stage.h; camera.updateProjectionMatrix();
+  renderer.setSize(stage.w, stage.h);
   fx.snapFade(0);
   quality.reset(72, false); world.setLite(false); game.mirrorFrozen = false;
   applyGraphics();
@@ -1282,8 +1392,27 @@ const api = window.__game = {
   designs: { strong: strongDesign, weak: weakDesign },
   setCam(mode) { if (game.camMode !== mode) toggleCam(); },
   toggleGraphics, replay: startReplay, best,
-  internals: { quality, rec, stageBoard, tagBoard, tagRing, game, builder, view, settings, store, input, renderer, scene, camera, rig, world, player, cam, ui, titlePanel, toolbar, resultPanel, audio, fx },
+  internals: { quality, rec, stageBoard, tagBoard, tagRing, game, builder, view, settings, store, input, stage, get touch() { return touch; }, phone, renderer, scene, camera, rig, world, player, cam, ui, titlePanel, toolbar, resultPanel, audio, fx },
 };
+
+// ---------- phone screens ----------
+if (TOUCH) {
+  // the in-world panels and boards make way for the phone's own screens
+  for (const p of [titlePanel, toolbar, resultPanel]) { p.show = () => {}; p.hide(); }
+  for (const m of [stageBoard.mesh, skipBoard.mesh, builder.board.mesh]) m.layers.set(31);
+  builder.touch = true;
+  quality.reset(60);
+  touch = new TouchUI(stage, input, audio, {
+    start: () => startBuild(game.levelIndex), level: i => { if (i !== game.levelIndex) setLevel(i); }, menu: gotoTitle,
+    tool: setTool, undo: () => builder.undo(), clear: () => builder.clear(), try: tryIt, stress: toggleStressMap,
+    fit: () => { phone.z = 1; phone.x = phone.y = 0; },
+    example: () => { builder.pushHistory(); builder.load(strongDesign(game.level), true); builder.say('This one holds, for two stars. Can you do it for less?', false, 6); },
+    music: toggleMusic, gfx: toggleGraphics,
+    skip: () => { if (game.braceRun) startDriving(); }, skipreplay: () => { game.skipReplay = true; },
+    rebuild, cam: toggleCam, horn: () => audio.honk(),
+  });
+  touch.onLayout = layout;
+}
 
 // ---------- boot ----------
 setLevel(game.levelIndex);

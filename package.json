@@ -1,12 +1,13 @@
 {
   "name": "cheap-contractor-vr",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "type": "module",
-  "description": "Draw a bridge on a budget, then drive the truck across it yourself. WebXR game for Meta Quest 3 and desktop.",
+  "description": "Draw a bridge on a budget, then drive the truck across it yourself. For phones, desktop browsers and Meta Quest 3 (WebXR).",
   "scripts": {
     "start": "python3 -m http.server 8080",
     "test:physics": "node tests/physics.test.mjs",
-    "test:browser": "node tests/browser.test.mjs"
+    "test:browser": "node tests/browser.test.mjs",
+    "test:phone": "node tests/phone.test.mjs"
   }
 }

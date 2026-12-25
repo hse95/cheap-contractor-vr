@@ -1,5 +1,5 @@
 // In-world UI: canvas-textured panels and buttons that work with VR ray pointers and the mouse.
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 import { CSS } from './config.js';
 import { roundRect, canvasTexture, FONT, damp, easeOutBack } from './util.js';
 

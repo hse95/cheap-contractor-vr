@@ -4,7 +4,7 @@ Draw a bridge on a tight budget, then drive the truck across it yourself.
 
 **Play it: https://hse95.github.io/cheap-contractor-vr/**
 
-A WebXR game for the Meta Quest 3 browser. It also runs in any desktop browser with mouse and keyboard. Everything is generated in code (geometry, textures, sounds, music), and there is no build step.
+Open the link on a phone, a computer or a Meta Quest 3; the game picks the right controls by itself. Everything is generated in code (geometry, textures, sounds, music), and there is no build step.
 
 ## How it works
 
@@ -64,6 +64,14 @@ There are two looks, switched with **G**, the Graphics button at the top right, 
 
 Rich uses no extra render passes: it is a few texture lookups inside the shaders that already draw the scene, plus about 50,000 more triangles and one more draw call. The choice is remembered separately for VR and for flat screens. On a headset, sun shadows are off by default (`?shadows=1` turns them on); the truck gets a soft patch of shadow instead.
 
+## On a phone
+
+![Drawing a bridge with a finger and driving across it on a phone](docs/phone.gif)
+
+The phone version is the same game with its own screens: large buttons, one finger to draw, two fingers to zoom, and pedals and steering for your thumbs. It plays in landscape. If the phone is held upright, the game asks you to turn it. If the screen does not turn (rotation lock is on, for example), a button on that page draws the game sideways instead. On Android it goes full screen.
+
+If the phone cannot keep up, the picture gets a little softer, one step at a time. A step that does not help is undone. Tablets get the same screens. `?touch=1` forces them on any device and `?touch=0` turns them off.
+
 ## Building rules
 
 - Joints snap to a 3.5 m grid. A member can be up to two cells long.
@@ -88,6 +96,19 @@ Rich uses no extra render passes: it is a few texture lookups inside the shaders
 | Re-centre your seat | Press a thumbstick |
 
 With one controller, the trigger is the gas and the grip is the brake. On the first three drives after the page loads, a board in front of the windshield shows these controls until you start moving.
+
+### Phone and tablet
+
+| Action | Control |
+| --- | --- |
+| Draw a member | Drag from joint to joint |
+| Zoom and move the drawing | Two fingers. **Fit** shows all of it again |
+| Delete | Delete button, then tap a member or a joint |
+| What is this member? | Tap it (with Road or Steel selected) |
+| Gas, brake and reverse | Pedals at the bottom right |
+| Steer | Arrows at the bottom left; slide your thumb between them |
+| Look around | Drag on the view |
+| Outside camera, horn, back to the drawing | Buttons at the top |
 
 ### Desktop
 
@@ -124,7 +145,8 @@ Push this folder to a repository, then go to Settings → Pages → Deploy from 
 node tests/physics.test.mjs          # truss simulation, no browser needed
 npm i -D playwright iwer && npx playwright install chromium
 node tests/browser.test.mjs          # desktop play-through, ?test=1, emulated Quest 3 session
-node tests/make-readme-gifs.mjs      # re-records the animations above (needs ffmpeg)
+node tests/phone.test.mjs            # phone version on several screen sizes, with real touch events
+node tests/make-readme-gifs.mjs      # re-records the animations above and the link preview (needs ffmpeg)
 ```
 
 The physics test also drives about 50 player-style bridges from `tests/regression.json`: trusses that must hold at every speed, and bare decks, rope decks and half-finished trusses that must fail. It also checks the star targets, the failure explanations, that the truck lands upright in the river, and that a replay matches the run it recorded.
