@@ -6,6 +6,10 @@ Draw a bridge on a tight budget, then drive the truck across it yourself.
 
 Open the link on a phone, a computer or a Meta Quest 3; the game picks the right controls by itself. Everything is generated in code (geometry, textures, sounds, music), and there is no build step.
 
+[![Playing in VR: the bridge breaks and the truck falls into the river, with the player in the headset beside the game](docs/vr.gif)](https://youtu.be/55PHXj6u8og)
+
+Click the animation to watch the full video on YouTube.
+
 ## How it works
 
 **1. Build.** A grid floats over the river. Connect joints with road and steel members, starting from the orange anchors. Every metre costs money and the budget is fixed. Press **Try it** and the drawing becomes a 3D bridge.
